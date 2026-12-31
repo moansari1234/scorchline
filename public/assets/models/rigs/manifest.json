@@ -1,0 +1,358 @@
+{
+  "version": 1,
+  "forwardAxis": "-Z",
+  "upAxis": "+Y",
+  "rightAxis": "+X",
+  "totalBytes": 9576736,
+  "totalMB": 9.13,
+  "rigs": [
+    {
+      "id": "interceptor_v8",
+      "filename": "interceptor_v8.glb",
+      "bytes": 1206052,
+      "tris": 18817,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "bboxMin": [
+        -1.09,
+        0.0005,
+        -2.2591
+      ],
+      "bboxMax": [
+        1.09,
+        2.4533,
+        2.3588
+      ],
+      "wheelRadiusEstimate": 0.4149,
+      "wheelCenterY": 0.4157,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": true,
+      "flagAnchor": [
+        -0.7391,
+        2.4323,
+        2.1391
+      ],
+      "nitroAnchors": [
+        [
+          -0.42,
+          0.36,
+          2.3788
+        ],
+        [
+          0.42,
+          0.36,
+          2.3788
+        ]
+      ]
+    },
+    {
+      "id": "dune_ripper",
+      "filename": "dune_ripper.glb",
+      "bytes": 1096996,
+      "tris": 13086,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "bboxMin": [
+        -1.131,
+        0.0015,
+        -1.886
+      ],
+      "bboxMax": [
+        1.1311,
+        2.2557,
+        1.8853
+      ],
+      "wheelRadiusEstimate": 0.458,
+      "wheelCenterY": 0.4663,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -0.4924,
+        2.2349,
+        1.605
+      ],
+      "nitroAnchors": [
+        [
+          -0.36,
+          0.56,
+          1.9053
+        ],
+        [
+          0.36,
+          0.56,
+          1.9053
+        ]
+      ]
+    },
+    {
+      "id": "twin_axle_muscle",
+      "filename": "twin_axle_muscle.glb",
+      "bytes": 1302520,
+      "tris": 15726,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "bboxMin": [
+        -1.1215,
+        0.002,
+        -2.6269
+      ],
+      "bboxMax": [
+        1.1208,
+        2.0437,
+        2.3567
+      ],
+      "wheelRadiusEstimate": 0.3979,
+      "wheelCenterY": 0.401,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -0.6763,
+        2.0227,
+        2.1656
+      ],
+      "nitroAnchors": [
+        [
+          -0.44,
+          0.4,
+          2.3767
+        ],
+        [
+          0.44,
+          0.4,
+          2.3767
+        ]
+      ]
+    },
+    {
+      "id": "euro_rally_scrapper",
+      "filename": "euro_rally_scrapper.glb",
+      "bytes": 1032404,
+      "tris": 12808,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "bboxMin": [
+        -1.0132,
+        -0.0002,
+        -2.12
+      ],
+      "bboxMax": [
+        1.0132,
+        2.6922,
+        2.2258
+      ],
+      "wheelRadiusEstimate": 0.3687,
+      "wheelCenterY": 0.3699,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -0.5874,
+        2.6714,
+        1.8401
+      ],
+      "nitroAnchors": [
+        [
+          -0.38,
+          0.36,
+          2.2458
+        ],
+        [
+          0.38,
+          0.36,
+          2.2458
+        ]
+      ]
+    },
+    {
+      "id": "war_hauler",
+      "filename": "war_hauler.glb",
+      "bytes": 1187888,
+      "tris": 16607,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rl2",
+        "wheel_rr",
+        "wheel_rr2"
+      ],
+      "bboxMin": [
+        -1.1882,
+        -0.0029,
+        -3.4845
+      ],
+      "bboxMax": [
+        1.1881,
+        3.1789,
+        2.9732
+      ],
+      "wheelRadiusEstimate": 0.5075,
+      "wheelCenterY": 0.5334,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -1.0931,
+        2.9702,
+        -0.1189
+      ],
+      "nitroAnchors": [
+        [
+          -0.56,
+          0.62,
+          2.9279
+        ],
+        [
+          0.56,
+          0.62,
+          2.9279
+        ]
+      ]
+    },
+    {
+      "id": "autobahn_interceptor",
+      "filename": "autobahn_interceptor.glb",
+      "bytes": 1023072,
+      "tris": 13130,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "bboxMin": [
+        -1.0604,
+        0.0,
+        -2.38
+      ],
+      "bboxMax": [
+        1.0628,
+        2.0522,
+        2.4228
+      ],
+      "wheelRadiusEstimate": 0.3663,
+      "wheelCenterY": 0.3672,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -0.6145,
+        2.0314,
+        2.1
+      ],
+      "nitroAnchors": [
+        [
+          -0.28,
+          0.34,
+          2.4428
+        ],
+        [
+          0.28,
+          0.34,
+          2.4428
+        ]
+      ]
+    },
+    {
+      "id": "kala_bhairav",
+      "filename": "kala_bhairav.glb",
+      "bytes": 1406724,
+      "tris": 17716,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "bboxMin": [
+        -1.1434,
+        -0.0016,
+        -2.6466
+      ],
+      "bboxMax": [
+        1.1424,
+        2.5044,
+        2.2274
+      ],
+      "wheelRadiusEstimate": 0.4808,
+      "wheelCenterY": 0.4821,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -1.0722,
+        2.4031,
+        0.7093
+      ],
+      "nitroAnchors": [
+        [
+          -0.5,
+          0.52,
+          2.2474
+        ],
+        [
+          0.5,
+          0.52,
+          2.2474
+        ]
+      ]
+    },
+    {
+      "id": "wasteland_behemoth",
+      "filename": "wasteland_behemoth.glb",
+      "bytes": 1321080,
+      "tris": 16898,
+      "wheelNodes": [
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rl2",
+        "wheel_rr",
+        "wheel_rr2"
+      ],
+      "bboxMin": [
+        -1.2457,
+        -0.0022,
+        -3.857
+      ],
+      "bboxMax": [
+        1.2457,
+        3.0795,
+        3.3598
+      ],
+      "wheelRadiusEstimate": 0.5592,
+      "wheelCenterY": 0.5626,
+      "forwardAxis": "-Z",
+      "hasBlowerPulley": false,
+      "flagAnchor": [
+        -1.0611,
+        2.9624,
+        -0.1344
+      ],
+      "nitroAnchors": [
+        [
+          -0.62,
+          0.66,
+          3.0598
+        ],
+        [
+          0.62,
+          0.66,
+          3.0598
+        ]
+      ]
+    }
+  ]
+}

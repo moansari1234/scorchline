@@ -1,0 +1,751 @@
+/**
+ * SCORCHLINE — Pure Deterministic Vehicle Combat & Ramming Physics
+ * Implements docs/MATH_BIBLE.md §6:
+ *  - 2D/3D OBB SAT collision detection in XZ with Y elevation clearance
+ *  - Rigid-body impulse J with yaw moment of inertia Iy & linear momentum conservation
+ *  - Baumgarte positional separation (zero tunneling/sticking)
+ *  - Directional armor zones (front/side/rear), spiked bumper & Nitro bonuses
+ *  - Side-shunt mechanic (Q/E), recoil reduction, wreck/respawn shield timer
+ *  - Near-miss & slipstream/drafting accumulators
+ *  - Emits structured CombatEvent[] for VFX, Audio, HUD, and Scoring
+ *
+ * Pure TypeScript — zero Three.js dependency, zero hot-loop allocations.
+ */
+
+import { COMBAT_PARAMS, NITRO_PARAMS, SCORING_PARAMS } from '../core/constants';
+import {
+  clamp,
+  isFiniteNumber,
+  isFiniteVec3,
+  quatCopy,
+  quatFromForwardUp,
+  quatGetForward,
+  quatGetRight,
+  vec3Copy,
+  vec3Set,
+} from '../core/math';
+import type {
+  CombatEvent,
+  TrackQuery,
+  UpgradedVehicleSpec,
+  Vec3,
+  VehicleRuntimeState,
+} from '../core/types';
+
+// ---------------------------------------------------------------------------
+// Pre-allocated scratch buffers (zero GC in 120 Hz hot loop)
+// ---------------------------------------------------------------------------
+const _fwdA: Vec3 = { x: 0, y: 0, z: -1 };
+const _rightA: Vec3 = { x: 1, y: 0, z: 0 };
+const _fwdB: Vec3 = { x: 0, y: 0, z: -1 };
+const _rightB: Vec3 = { x: 1, y: 0, z: 0 };
+const _axis: Vec3 = { x: 0, y: 0, z: 0 };
+const _bestNormal: Vec3 = { x: 1, y: 0, z: 0 };
+const _contactPt: Vec3 = { x: 0, y: 0, z: 0 };
+const _rA: Vec3 = { x: 0, y: 0, z: 0 };
+const _rB: Vec3 = { x: 0, y: 0, z: 0 };
+const _relVel: Vec3 = { x: 0, y: 0, z: 0 };
+const _respawnUp: Vec3 = { x: 0, y: 1, z: 0 };
+
+// ---------------------------------------------------------------------------
+// Private per-vehicle combat metadata (WeakMap keeps VehicleRuntimeState clean)
+// ---------------------------------------------------------------------------
+interface CombatTracker {
+  lastAttackerId: string | null;
+  lastHitAgeSec: number;
+  nearMissTimers: Map<string, number>;
+  shuntActiveTimer: number;
+  shuntDir: -1 | 0 | 1;
+}
+
+const _combatTrackers = new WeakMap<VehicleRuntimeState, CombatTracker>();
+
+function getTracker(state: VehicleRuntimeState): CombatTracker {
+  let tracker = _combatTrackers.get(state);
+  if (!tracker) {
+    tracker = {
+      lastAttackerId: null,
+      lastHitAgeSec: 99,
+      nearMissTimers: new Map<string, number>(),
+      shuntActiveTimer: 0,
+      shuntDir: 0,
+    };
+    _combatTrackers.set(state, tracker);
+  }
+  return tracker;
+}
+
+export function resetCombatTracker(state: VehicleRuntimeState): void {
+  const tracker = getTracker(state);
+  tracker.lastAttackerId = null;
+  tracker.lastHitAgeSec = 99;
+  tracker.nearMissTimers.clear();
+  tracker.shuntActiveTimer = 0;
+  tracker.shuntDir = 0;
+}
+
+export function recordExternalHit(
+  state: VehicleRuntimeState,
+  attackerId: string | null,
+): void {
+  const tracker = getTracker(state);
+  tracker.lastAttackerId = attackerId;
+  tracker.lastHitAgeSec = 0;
+}
+
+export function isShuntActive(state: VehicleRuntimeState): boolean {
+  return getTracker(state).shuntActiveTimer > 0;
+}
+
+function addComboScore(state: VehicleRuntimeState, basePoints: number): number {
+  state.comboTimer = SCORING_PARAMS.comboWindowSec;
+  state.comboMult = Math.min(
+    SCORING_PARAMS.comboMax,
+    state.comboMult + SCORING_PARAMS.comboStep,
+  );
+  const awarded = Math.round(basePoints * state.comboMult);
+  state.styleScore += awarded;
+  return awarded;
+}
+
+// ---------------------------------------------------------------------------
+// Yaw moment of inertia for rectangular chassis (MATH_BIBLE.md §6.1)
+// ---------------------------------------------------------------------------
+export function computeYawInertia(spec: UpgradedVehicleSpec): number {
+  return (spec.massKg / 12) * (spec.lengthM * spec.lengthM + spec.widthM * spec.widthM);
+}
+
+/**
+ * Trigger a directional pneumatic Side-Shunt (Q = -1 left, E = +1 right).
+ * Respects cooldown and Nitro fuel cost per docs/MATH_BIBLE.md §6.2.
+ */
+export function triggerSideShunt(
+  state: VehicleRuntimeState,
+  spec: UpgradedVehicleSpec,
+  dir: -1 | 1,
+  events?: CombatEvent[],
+): boolean {
+  if (state.wreckTimer > 0 || state.shuntCooldown > 0) return false;
+
+  const hasNitro = state.nitroFuel >= COMBAT_PARAMS.shuntNitroCost;
+  const deltaV = hasNitro ? COMBAT_PARAMS.shuntDeltaV : COMBAT_PARAMS.shuntLowNitroDeltaV;
+  if (hasNitro) {
+    state.nitroFuel = Math.max(0, state.nitroFuel - COMBAT_PARAMS.shuntNitroCost);
+  }
+
+  quatGetRight(_rightA, state.quat);
+  // Flatten lateral thrust horizontally so a banked shunt doesn't vault upward wildly
+  const rLenXZ = Math.hypot(_rightA.x, _rightA.z);
+  const rx = rLenXZ > 1e-5 ? _rightA.x / rLenXZ : 1;
+  const rz = rLenXZ > 1e-5 ? _rightA.z / rLenXZ : 0;
+
+  state.vel.x += rx * dir * deltaV;
+  state.vel.z += rz * dir * deltaV;
+  // Crisp chassis roll kick in opposing direction (left shunt -> tilts right slightly)
+  state.angVel.z = clamp(state.angVel.z + dir * 0.45, -2.5, 2.5);
+
+  state.shuntCooldown = spec.shuntCooldownSec;
+  const tracker = getTracker(state);
+  tracker.shuntActiveTimer = COMBAT_PARAMS.shuntDurationSec;
+  tracker.shuntDir = dir;
+
+  if (events) {
+    events.push({
+      type: 'shunt',
+      actorId: state.id,
+      pos: { x: state.pos.x, y: state.pos.y, z: state.pos.z },
+      normal: { x: rx * dir, y: 0, z: rz * dir },
+      intensity: hasNitro ? 1.0 : 0.7,
+    });
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// 2D OBB SAT Overlap (XZ plane) + Vertical clearance check
+// ---------------------------------------------------------------------------
+interface ObbHit {
+  penetration: number;
+  nx: number; // points from A -> B
+  nz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+}
+
+const _obbHit: ObbHit = { penetration: 0, nx: 1, nz: 0, cx: 0, cy: 0, cz: 0 };
+
+function projectHalfExtentXZ(
+  axX: number,
+  axZ: number,
+  rX: number,
+  rZ: number,
+  fX: number,
+  fZ: number,
+  halfW: number,
+  halfL: number,
+): number {
+  return Math.abs(axX * rX + axZ * rZ) * halfW + Math.abs(axX * fX + axZ * fZ) * halfL;
+}
+
+function testObbOverlapXZ(
+  a: VehicleRuntimeState,
+  specA: UpgradedVehicleSpec,
+  b: VehicleRuntimeState,
+  specB: UpgradedVehicleSpec,
+  out: ObbHit,
+): boolean {
+  // Elevation gate: airborne rigs can leap over low roofs
+  const yGap = Math.abs(a.pos.y - b.pos.y);
+  if (yGap > 0.5 * (specA.heightM + specB.heightM) + 0.35) {
+    return false;
+  }
+
+  quatGetForward(_fwdA, a.quat);
+  quatGetRight(_rightA, a.quat);
+  quatGetForward(_fwdB, b.quat);
+  quatGetRight(_rightB, b.quat);
+
+  const fALen = Math.hypot(_fwdA.x, _fwdA.z) || 1;
+  const fAx = _fwdA.x / fALen;
+  const fAz = _fwdA.z / fALen;
+  const rAx = -fAz;
+  const rAz = fAx;
+
+  const fBLen = Math.hypot(_fwdB.x, _fwdB.z) || 1;
+  const fBx = _fwdB.x / fBLen;
+  const fBz = _fwdB.z / fBLen;
+  const rBx = -fBz;
+  const rBz = fBx;
+
+  const halfWA = specA.widthM * 0.5;
+  const halfLA = specA.lengthM * 0.5;
+  const halfWB = specB.widthM * 0.5;
+  const halfLB = specB.lengthM * 0.5;
+
+  const dx = b.pos.x - a.pos.x;
+  const dz = b.pos.z - a.pos.z;
+
+  // Quick bounding-circle reject
+  const maxR = Math.hypot(halfWA, halfLA) + Math.hypot(halfWB, halfLB);
+  if (dx * dx + dz * dz > maxR * maxR) {
+    return false;
+  }
+
+  let minOverlap = Infinity;
+  let bestNx = 1;
+  let bestNz = 0;
+
+  // Test 4 SAT axes: rA, fA, rB, fB
+  for (let i = 0; i < 4; i++) {
+    if (i === 0) {
+      _axis.x = rAx;
+      _axis.z = rAz;
+    } else if (i === 1) {
+      _axis.x = fAx;
+      _axis.z = fAz;
+    } else if (i === 2) {
+      _axis.x = rBx;
+      _axis.z = rBz;
+    } else {
+      _axis.x = fBx;
+      _axis.z = fBz;
+    }
+
+    const extA = projectHalfExtentXZ(_axis.x, _axis.z, rAx, rAz, fAx, fAz, halfWA, halfLA);
+    const extB = projectHalfExtentXZ(_axis.x, _axis.z, rBx, rBz, fBx, fBz, halfWB, halfLB);
+    const dist = Math.abs(dx * _axis.x + dz * _axis.z);
+    const overlap = extA + extB - dist;
+
+    if (overlap <= 0) {
+      return false;
+    }
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const dirSign = dx * _axis.x + dz * _axis.z >= 0 ? 1 : -1;
+      bestNx = _axis.x * dirSign;
+      bestNz = _axis.z * dirSign;
+    }
+  }
+
+  // Approximate contact point blended between clamped box edges along normal
+  const pAx = a.pos.x + bestNx * Math.min(halfLA, Math.hypot(bestNx * halfWA, bestNz * halfLA));
+  const pAz = a.pos.z + bestNz * Math.min(halfLA, Math.hypot(bestNx * halfWA, bestNz * halfLA));
+  const pBx = b.pos.x - bestNx * Math.min(halfLB, Math.hypot(bestNx * halfWB, bestNz * halfLB));
+  const pBz = b.pos.z - bestNz * Math.min(halfLB, Math.hypot(bestNx * halfWB, bestNz * halfLB));
+
+  out.penetration = minOverlap;
+  out.nx = bestNx;
+  out.nz = bestNz;
+  out.cx = 0.5 * (pAx + pBx);
+  out.cy = 0.5 * (a.pos.y + b.pos.y);
+  out.cz = 0.5 * (pAz + pBz);
+  return true;
+}
+
+/**
+ * Directional armor multiplier on victim k given hit direction pointing FROM victim TOWARD attacker.
+ *  - Front (<45 deg): 0.72
+ *  - Side (45..135 deg): 1.15
+ *  - Rear (>135 deg): 1.00
+ */
+function getArmorZoneMult(fwdX: number, fwdZ: number, toAttackerX: number, toAttackerZ: number): number {
+  const cosHit = clamp(fwdX * toAttackerX + fwdZ * toAttackerZ, -1, 1);
+  if (cosHit >= COMBAT_PARAMS.frontAngleCos) {
+    return COMBAT_PARAMS.frontArmorMult;
+  }
+  if (cosHit <= COMBAT_PARAMS.sideAngleCos) {
+    return COMBAT_PARAMS.rearArmorMult;
+  }
+  return COMBAT_PARAMS.sideArmorMult;
+}
+
+/**
+ * Determine whether attacker qualifies for its forged bumper spike bonus
+ * (striking with front nose <35 deg OR executing a pneumatic side-shunt).
+ */
+function getAttackerSpikeMult(
+  attacker: VehicleRuntimeState,
+  spec: UpgradedVehicleSpec,
+  fwdX: number,
+  fwdZ: number,
+  toVictimX: number,
+  toVictimZ: number,
+): number {
+  const cosStrike = clamp(fwdX * toVictimX + fwdZ * toVictimZ, -1, 1);
+  if (cosStrike >= COMBAT_PARAMS.spikeAngleCos || isShuntActive(attacker)) {
+    return spec.spikeMult;
+  }
+  return 1.0;
+}
+
+function applyDamageAndCheckWreck(
+  victim: VehicleRuntimeState,
+  attacker: VehicleRuntimeState | null,
+  damage: number,
+  events: CombatEvent[],
+  hitPos: Vec3,
+  hitNormal: Vec3,
+  specsById: Readonly<Record<string, UpgradedVehicleSpec>>,
+): void {
+  if (damage <= 0 || victim.wreckTimer > 0 || victim.respawnShieldTimer > 0) return;
+
+  victim.hp = Math.max(0, victim.hp - damage);
+  const victimTracker = getTracker(victim);
+  if (attacker) {
+    victimTracker.lastAttackerId = attacker.id;
+    victimTracker.lastHitAgeSec = 0;
+  }
+
+  if (victim.hp <= 0) {
+    victim.wreckTimer = COMBAT_PARAMS.wreckDelaySec;
+    victim.nitroActive = false;
+    victim.comboMult = 1.0;
+    victim.comboTimer = 0;
+    victim.vel.y = Math.max(victim.vel.y, 4.5);
+    victim.angVel.y = clamp(victim.angVel.y + (Math.random() > 0.5 ? 2.2 : -2.2), -3.2, 3.2);
+
+    events.push({
+      type: 'wreck',
+      actorId: victim.id,
+      targetId: attacker?.id,
+      pos: { x: hitPos.x, y: hitPos.y, z: hitPos.z },
+      normal: { x: hitNormal.x, y: hitNormal.y, z: hitNormal.z },
+      intensity: 1.0,
+      damage,
+    });
+
+    const killerId = attacker ? attacker.id : victimTracker.lastHitAgeSec < 5.0 ? victimTracker.lastAttackerId : null;
+    if (killerId && killerId !== victim.id) {
+      events.push({
+        type: 'takedown',
+        actorId: killerId,
+        targetId: victim.id,
+        pos: { x: victim.pos.x, y: victim.pos.y, z: victim.pos.z },
+        intensity: 1.0,
+        scoreAwarded: SCORING_PARAMS.takedownScore,
+        scrapAwarded: 85,
+        label: 'TAKEDOWN',
+      });
+      if (attacker && attacker.id === killerId) {
+        const atkSpec = specsById[attacker.specId] ?? specsById[attacker.id];
+        const chargeMult = atkSpec ? atkSpec.nitroChargeMult : 1.0;
+        attacker.takedowns += 1;
+        attacker.nitroFuel = Math.min(
+          attacker.nitroMax,
+          attacker.nitroFuel + NITRO_PARAMS.chargeTakedown * chargeMult,
+        );
+        addComboScore(attacker, SCORING_PARAMS.takedownScore);
+      }
+    }
+  }
+}
+
+/**
+ * Resolve car-to-car collisions, rigid-body impulses with yaw torque,
+ * Baumgarte separation, directional armor damage, spike bonuses, and near misses.
+ */
+export function resolveVehicleCollisions(
+  states: readonly VehicleRuntimeState[],
+  getSpec: (state: VehicleRuntimeState) => UpgradedVehicleSpec,
+  dt: number,
+  events: CombatEvent[],
+  damageEnabled = true,
+): void {
+  const n = states.length;
+  const specLookup: Record<string, UpgradedVehicleSpec> = {};
+
+  // Tick per-vehicle combat timers
+  for (let i = 0; i < n; i++) {
+    const s = states[i];
+    specLookup[s.specId] = getSpec(s);
+    const tracker = getTracker(s);
+    tracker.lastHitAgeSec += dt;
+    if (tracker.shuntActiveTimer > 0) {
+      tracker.shuntActiveTimer = Math.max(0, tracker.shuntActiveTimer - dt);
+      if (tracker.shuntActiveTimer <= 0) tracker.shuntDir = 0;
+    }
+    if (tracker.nearMissTimers.size > 0) {
+      for (const [k, t] of tracker.nearMissTimers.entries()) {
+        if (t - dt <= 0) tracker.nearMissTimers.delete(k);
+        else tracker.nearMissTimers.set(k, t - dt);
+      }
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    const a = states[i];
+    if (a.raceFinished) continue;
+    const specA = getSpec(a);
+    const mA = specA.massKg;
+    const invMA = 1 / mA;
+    const invIyA = 1 / computeYawInertia(specA);
+
+    for (let j = i + 1; j < n; j++) {
+      const b = states[j];
+      if (b.raceFinished) continue;
+      const specB = getSpec(b);
+      const mB = specB.massKg;
+      const invMB = 1 / mB;
+      const invIyB = 1 / computeYawInertia(specB);
+
+      const collided = testObbOverlapXZ(a, specA, b, specB, _obbHit);
+      if (!collided) {
+        // Check Near-Miss window between non-colliding active cars
+        if (a.wreckTimer <= 0 && b.wreckTimer <= 0) {
+          const dx = b.pos.x - a.pos.x;
+          const dy = b.pos.y - a.pos.y;
+          const dz = b.pos.z - a.pos.z;
+          const edgeClear =
+            Math.hypot(dx, dy, dz) - 0.5 * (specA.widthM + specB.widthM);
+          if (edgeClear > 0 && edgeClear < COMBAT_PARAMS.nearMissDistM) {
+            const relSpd = Math.hypot(
+              b.vel.x - a.vel.x,
+              b.vel.y - a.vel.y,
+              b.vel.z - a.vel.z,
+            );
+            if (relSpd > COMBAT_PARAMS.nearMissRelSpeedMs) {
+              const tA = getTracker(a);
+              if (!tA.nearMissTimers.has(b.id) && a.isPlayer) {
+                tA.nearMissTimers.set(b.id, COMBAT_PARAMS.nearMissCooldownSec);
+                const mult = a.nitroActive ? SCORING_PARAMS.nearMissNitroMult : 1.0;
+                const score = addComboScore(a, Math.round(SCORING_PARAMS.nearMissBase * mult));
+                a.nitroFuel = Math.min(
+                  a.nitroMax,
+                  a.nitroFuel + NITRO_PARAMS.chargeNearMiss * specA.nitroChargeMult,
+                );
+                events.push({
+                  type: 'near_miss',
+                  actorId: a.id,
+                  targetId: b.id,
+                  pos: { x: a.pos.x, y: a.pos.y, z: a.pos.z },
+                  intensity: clamp(relSpd / 25, 0.4, 1.0),
+                  scoreAwarded: score,
+                  label: 'NEAR MISS',
+                });
+              }
+              const tB = getTracker(b);
+              if (!tB.nearMissTimers.has(a.id) && b.isPlayer) {
+                tB.nearMissTimers.set(a.id, COMBAT_PARAMS.nearMissCooldownSec);
+                const mult = b.nitroActive ? SCORING_PARAMS.nearMissNitroMult : 1.0;
+                const score = addComboScore(b, Math.round(SCORING_PARAMS.nearMissBase * mult));
+                b.nitroFuel = Math.min(
+                  b.nitroMax,
+                  b.nitroFuel + NITRO_PARAMS.chargeNearMiss * specB.nitroChargeMult,
+                );
+                events.push({
+                  type: 'near_miss',
+                  actorId: b.id,
+                  targetId: a.id,
+                  pos: { x: b.pos.x, y: b.pos.y, z: b.pos.z },
+                  intensity: clamp(relSpd / 25, 0.4, 1.0),
+                  scoreAwarded: score,
+                  label: 'NEAR MISS',
+                });
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      // Respawn-shielded cars ghost mildly (light pushout, zero damage!)
+      const eitherShielded = a.respawnShieldTimer > 0 || b.respawnShieldTimer > 0;
+
+      // Contact normal (A -> B) in XZ
+      vec3Set(_bestNormal, _obbHit.nx, 0, _obbHit.nz);
+      vec3Set(_contactPt, _obbHit.cx, _obbHit.cy, _obbHit.cz);
+
+      // Baumgarte positional separation (inverse-mass weighted)
+      const invMSum = invMA + invMB;
+      const sep = _obbHit.penetration * COMBAT_PARAMS.baumgarteBias;
+      const sepA = sep * (invMA / invMSum);
+      const sepB = sep * (invMB / invMSum);
+      a.pos.x -= _bestNormal.x * sepA;
+      a.pos.z -= _bestNormal.z * sepA;
+      b.pos.x += _bestNormal.x * sepB;
+      b.pos.z += _bestNormal.z * sepB;
+
+      // Contact lever arms from each CG
+      vec3Set(_rA, _contactPt.x - a.pos.x, 0, _contactPt.z - a.pos.z);
+      vec3Set(_rB, _contactPt.x - b.pos.x, 0, _contactPt.z - b.pos.z);
+
+      // Velocity at contact point: v_c = v + omega_y x r = (v_x + w_y * r_z, v_z - w_y * r_x)
+      const vcAx = a.vel.x + a.angVel.y * _rA.z;
+      const vcAz = a.vel.z - a.angVel.y * _rA.x;
+      const vcBx = b.vel.x + b.angVel.y * _rB.z;
+      const vcBz = b.vel.z - b.angVel.y * _rB.x;
+
+      vec3Set(_relVel, vcBx - vcAx, 0, vcBz - vcAz);
+      const vRelN = _relVel.x * _bestNormal.x + _relVel.z * _bestNormal.z;
+
+      if (vRelN >= 0) continue; // separating already
+
+      // (r x n)_y = r_z * n_x - r_x * n_z
+      const rACrossN = _rA.z * _bestNormal.x - _rA.x * _bestNormal.z;
+      const rBCrossN = _rB.z * _bestNormal.x - _rB.x * _bestNormal.z;
+
+      const e = eitherShielded ? 0.1 : COMBAT_PARAMS.restitution;
+      const denom = invMA + invMB + rACrossN * rACrossN * invIyA + rBCrossN * rBCrossN * invIyB;
+      const impulseJ = (-(1 + e) * vRelN) / denom;
+
+      // Linear impulse (conserves linear momentum identically: mA*dvA + mB*dvB = 0)
+      const dvAx = -impulseJ * invMA * _bestNormal.x;
+      const dvAz = -impulseJ * invMA * _bestNormal.z;
+      const dvBx = impulseJ * invMB * _bestNormal.x;
+      const dvBz = impulseJ * invMB * _bestNormal.z;
+
+      a.vel.x += dvAx;
+      a.vel.z += dvAz;
+      b.vel.x += dvBx;
+      b.vel.z += dvBz;
+
+      // Yaw torque impulse clamped to [-3.2, +3.2] rad/s
+      a.angVel.y = clamp(
+        a.angVel.y - impulseJ * rACrossN * invIyA,
+        -COMBAT_PARAMS.maxYawRateRad,
+        COMBAT_PARAMS.maxYawRateRad,
+      );
+      b.angVel.y = clamp(
+        b.angVel.y + impulseJ * rBCrossN * invIyB,
+        -COMBAT_PARAMS.maxYawRateRad,
+        COMBAT_PARAMS.maxYawRateRad,
+      );
+
+      // Combat damage calculation (MATH_BIBLE.md §6.2)
+      const closureSpeed = -vRelN;
+      if (!eitherShielded && damageEnabled && closureSpeed >= COMBAT_PARAMS.minDamageClosureMs) {
+        quatGetForward(_fwdA, a.quat);
+        quatGetForward(_fwdB, b.quat);
+        const fAL = Math.hypot(_fwdA.x, _fwdA.z) || 1;
+        const fBL = Math.hypot(_fwdB.x, _fwdB.z) || 1;
+        const fAx = _fwdA.x / fAL;
+        const fAz = _fwdA.z / fAL;
+        const fBx = _fwdB.x / fBL;
+        const fBz = _fwdB.z / fBL;
+
+        // Zone multipliers (toAttacker = -n for B, +n for A)
+        const zoneB = getArmorZoneMult(fBx, fBz, -_bestNormal.x, -_bestNormal.z);
+        const zoneA = getArmorZoneMult(fAx, fAz, _bestNormal.x, _bestNormal.z);
+
+        // Spike multipliers (attacker hits with nose <35 deg or side-shunt)
+        const spikeA = getAttackerSpikeMult(a, specA, fAx, fAz, _bestNormal.x, _bestNormal.z);
+        const spikeB = getAttackerSpikeMult(b, specB, fBx, fBz, -_bestNormal.x, -_bestNormal.z);
+
+        const nitroA = a.nitroActive ? COMBAT_PARAMS.nitroAttackerMult : 1.0;
+        const nitroB = b.nitroActive ? COMBAT_PARAMS.nitroAttackerMult : 1.0;
+
+        // Recoil reduction when attacking cleanly with spikes
+        const recoilReduceA = spikeA > 1.0 ? specA.recoilSelfDmgMult * 0.7 : specA.recoilSelfDmgMult;
+        const recoilReduceB = spikeB > 1.0 ? specB.recoilSelfDmgMult * 0.7 : specB.recoilSelfDmgMult;
+
+        const baseDmg = COMBAT_PARAMS.damageCoeff * impulseJ;
+        const dmgToB = baseDmg * zoneB * spikeA * nitroA * recoilReduceB;
+        const dmgToA = baseDmg * zoneA * spikeB * nitroB * recoilReduceA;
+
+        // Determine primary aggressor (higher forward alignment / shunt / speed toward other)
+        const aAdv = fAx * _bestNormal.x + fAz * _bestNormal.z + (isShuntActive(a) ? 0.6 : 0);
+        const bAdv = -(fBx * _bestNormal.x + fBz * _bestNormal.z) + (isShuntActive(b) ? 0.6 : 0);
+        const intensity = clamp(closureSpeed / 22, 0.2, 1.0);
+
+        events.push({
+          type: 'ram_hit',
+          actorId: aAdv >= bAdv ? a.id : b.id,
+          targetId: aAdv >= bAdv ? b.id : a.id,
+          pos: { x: _contactPt.x, y: _contactPt.y, z: _contactPt.z },
+          normal: { x: _bestNormal.x, y: 0, z: _bestNormal.z },
+          intensity,
+          damage: Math.max(dmgToA, dmgToB),
+        });
+
+        // Award Nitro & heavy ram style score to aggressive rammer
+        if (dmgToB >= SCORING_PARAMS.heavyRamDmgThreshold && a.wreckTimer <= 0) {
+          a.nitroFuel = Math.min(
+            a.nitroMax,
+            a.nitroFuel + NITRO_PARAMS.chargeHeavyRam * specA.nitroChargeMult,
+          );
+          if (aAdv >= bAdv) addComboScore(a, SCORING_PARAMS.heavyRamScore);
+        }
+        if (dmgToA >= SCORING_PARAMS.heavyRamDmgThreshold && b.wreckTimer <= 0) {
+          b.nitroFuel = Math.min(
+            b.nitroMax,
+            b.nitroFuel + NITRO_PARAMS.chargeHeavyRam * specB.nitroChargeMult,
+          );
+          if (bAdv > aAdv) addComboScore(b, SCORING_PARAMS.heavyRamScore);
+        }
+
+        // Apply damage (check HP/wreck/takedown)
+        applyDamageAndCheckWreck(b, a, dmgToB, events, _contactPt, _bestNormal, specLookup);
+        applyDamageAndCheckWreck(a, b, dmgToA, events, _contactPt, _bestNormal, specLookup);
+      }
+
+      // Guard against NaN propagation
+      if (!isFiniteVec3(a.vel)) vec3Set(a.vel, 0, 0, 0);
+      if (!isFiniteVec3(b.vel)) vec3Set(b.vel, 0, 0, 0);
+      if (!isFiniteNumber(a.angVel.y)) a.angVel.y = 0;
+      if (!isFiniteNumber(b.angVel.y)) b.angVel.y = 0;
+    }
+  }
+}
+
+/**
+ * Slipstream / drafting accumulator (docs/GAME_DESIGN.md §4.3 & MATH_BIBLE.md §5).
+ * Trailing 6..32 m behind any rig within +-14 deg cone ramps draftAmount 0 -> 1 in 0.9 s.
+ */
+export function updateDrafting(
+  states: readonly VehicleRuntimeState[],
+  getSpec: (state: VehicleRuntimeState) => UpgradedVehicleSpec,
+  dt: number,
+): void {
+  const cosCone = Math.cos((14 * Math.PI) / 180);
+  for (let i = 0; i < states.length; i++) {
+    const chaser = states[i];
+    if (chaser.wreckTimer > 0 || chaser.raceFinished) {
+      chaser.draftAmount = 0;
+      continue;
+    }
+    const chaserSpeed = Math.hypot(chaser.vel.x, chaser.vel.z);
+    if (chaserSpeed < 16) {
+      chaser.draftAmount = Math.max(0, chaser.draftAmount - dt * 1.4);
+      continue;
+    }
+    quatGetForward(_fwdA, chaser.quat);
+    let foundLead = false;
+    for (let j = 0; j < states.length; j++) {
+      if (i === j) continue;
+      const lead = states[j];
+      if (lead.wreckTimer > 0) continue;
+      const dx = lead.pos.x - chaser.pos.x;
+      const dz = lead.pos.z - chaser.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= 6 && dist <= 32) {
+        const dot = (dx * _fwdA.x + dz * _fwdA.z) / dist;
+        if (dot >= cosCone) {
+          foundLead = true;
+          break;
+        }
+      }
+    }
+
+    if (foundLead) {
+      const spec = getSpec(chaser);
+      chaser.draftAmount = Math.min(1, chaser.draftAmount + dt / 0.9);
+      chaser.nitroFuel = Math.min(
+        chaser.nitroMax,
+        chaser.nitroFuel + NITRO_PARAMS.chargeDraftPerSec * chaser.draftAmount * spec.nitroChargeMult * dt,
+      );
+      if (chaser.draftAmount >= 0.5 && chaser.isPlayer) {
+        chaser.styleScore += SCORING_PARAMS.draftPerSec * dt * chaser.comboMult;
+      }
+    } else {
+      chaser.draftAmount = Math.max(0, chaser.draftAmount - dt * 1.2);
+    }
+  }
+}
+
+/**
+ * Tick wreck delay & respawn vehicle onto track centerline with 2.5 s shield.
+ */
+export function updateWreckAndRespawn(
+  state: VehicleRuntimeState,
+  spec: UpgradedVehicleSpec,
+  track: TrackQuery,
+  dt: number,
+  events: CombatEvent[],
+): boolean {
+  if (state.respawnShieldTimer > 0) {
+    state.respawnShieldTimer = Math.max(0, state.respawnShieldTimer - dt);
+  }
+  if (state.wreckTimer <= 0) return false;
+
+  state.wreckTimer = Math.max(0, state.wreckTimer - dt);
+  // Apply simple damped tumble friction while wrecked
+  const damp = Math.exp(-2.8 * dt);
+  state.vel.x *= damp;
+  state.vel.z *= damp;
+  state.angVel.y *= damp;
+  state.pos.x += state.vel.x * dt;
+  state.pos.z += state.vel.z * dt;
+
+  if (state.wreckTimer <= 0) {
+    const sample = track.sampleAtS(state.projection.s);
+    vec3Set(
+      state.pos,
+      sample.pos.x,
+      sample.pos.y + spec.cgHeightM,
+      sample.pos.z,
+    );
+    vec3Copy(state.prevPos, state.pos);
+    vec3Set(
+      state.vel,
+      sample.tangent.x * COMBAT_PARAMS.respawnSpeedMs,
+      sample.tangent.y * COMBAT_PARAMS.respawnSpeedMs,
+      sample.tangent.z * COMBAT_PARAMS.respawnSpeedMs,
+    );
+    vec3Set(state.angVel, 0, 0, 0);
+    vec3Copy(_respawnUp, sample.up);
+    quatFromForwardUp(state.quat, sample.tangent, _respawnUp);
+    quatCopy(state.prevQuat, state.quat);
+
+    state.hp = Math.round(state.maxHp * COMBAT_PARAMS.respawnHpFrac);
+    state.respawnShieldTimer = COMBAT_PARAMS.respawnShieldSec;
+    state.nitroOverheated = false;
+    state.nitroHeat = 0;
+    state.nitroActive = false;
+    state.airborneTime = 0;
+    state.driftTime = 0;
+    state.driftTier = 0;
+    state.draftAmount = 0;
+    state.wrongWay = false;
+    resetCombatTracker(state);
+
+    events.push({
+      type: 'respawn',
+      actorId: state.id,
+      pos: { x: state.pos.x, y: state.pos.y, z: state.pos.z },
+      intensity: 1.0,
+    });
+    return false;
+  }
+  return true;
+}

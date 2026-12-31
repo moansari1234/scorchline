@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "license": "CC0-1.0",
+  "basePath": "./assets/textures/",
+  "totalBytes": 15055779,
+  "pbrSets": [
+    {
+      "id": "asphalt_cracked",
+      "albedo": "./assets/textures/asphalt_cracked/albedo.jpg",
+      "normal": "./assets/textures/asphalt_cracked/normal.jpg",
+      "arm": "./assets/textures/asphalt_cracked/arm.jpg",
+      "resolution": 1024,
+      "bytes": 1104215,
+      "usage": "USA/EU cracked highway asphalt road surface",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "asphalt_worn",
+      "albedo": "./assets/textures/asphalt_worn/albedo.jpg",
+      "normal": "./assets/textures/asphalt_worn/normal.jpg",
+      "arm": "./assets/textures/asphalt_worn/arm.jpg",
+      "resolution": 1024,
+      "bytes": 629606,
+      "usage": "Pitted weathered asphalt & patch lanes",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "desert_sand",
+      "albedo": "./assets/textures/desert_sand/albedo.jpg",
+      "normal": "./assets/textures/desert_sand/normal.jpg",
+      "arm": "./assets/textures/desert_sand/arm.jpg",
+      "resolution": 1024,
+      "bytes": 666926,
+      "usage": "Wind-rippled desert sand shoulders & dunes",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "salt_cracked_earth",
+      "albedo": "./assets/textures/salt_cracked_earth/albedo.jpg",
+      "normal": "./assets/textures/salt_cracked_earth/normal.jpg",
+      "arm": "./assets/textures/salt_cracked_earth/arm.jpg",
+      "resolution": 1024,
+      "bytes": 959210,
+      "usage": "Bonneville salt flat crust & dried alkali lakebed",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "red_monsoon_mud",
+      "albedo": "./assets/textures/red_monsoon_mud/albedo.jpg",
+      "normal": "./assets/textures/red_monsoon_mud/normal.jpg",
+      "arm": "./assets/textures/red_monsoon_mud/arm.jpg",
+      "resolution": 1024,
+      "bytes": 1030196,
+      "usage": "India Thar Monsoon red-clay highway & runoff",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "canyon_rock",
+      "albedo": "./assets/textures/canyon_rock/albedo.jpg",
+      "normal": "./assets/textures/canyon_rock/normal.jpg",
+      "arm": "./assets/textures/canyon_rock/arm.jpg",
+      "resolution": 1024,
+      "bytes": 770969,
+      "usage": "Mojave & Red Mesa stratified canyon rock",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "sandstone_ruins",
+      "albedo": "./assets/textures/sandstone_ruins/albedo.jpg",
+      "normal": "./assets/textures/sandstone_ruins/normal.jpg",
+      "arm": "./assets/textures/sandstone_ruins/arm.jpg",
+      "resolution": 1024,
+      "bytes": 1003441,
+      "usage": "India stepwell arches & mesa stone walls",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "rust_coarse",
+      "albedo": "./assets/textures/rust_coarse/albedo.jpg",
+      "normal": "./assets/textures/rust_coarse/normal.jpg",
+      "arm": "./assets/textures/rust_coarse/arm.jpg",
+      "resolution": 1024,
+      "bytes": 497519,
+      "usage": "Heavy oxidized rust for War Rigs, wrecks & gantries",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "corrugated_iron",
+      "albedo": "./assets/textures/corrugated_iron/albedo.jpg",
+      "normal": "./assets/textures/corrugated_iron/normal.jpg",
+      "arm": "./assets/textures/corrugated_iron/arm.jpg",
+      "resolution": 1024,
+      "bytes": 454786,
+      "usage": "Scrap shacks, roadside walls & garage panels",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "metal_plate_dark",
+      "albedo": "./assets/textures/metal_plate_dark/albedo.jpg",
+      "normal": "./assets/textures/metal_plate_dark/normal.jpg",
+      "arm": "./assets/textures/metal_plate_dark/arm.jpg",
+      "resolution": 1024,
+      "bytes": 597758,
+      "usage": "Dark industrial steel for armor plates & jump ramps",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "concrete_worn",
+      "albedo": "./assets/textures/concrete_worn/albedo.jpg",
+      "normal": "./assets/textures/concrete_worn/normal.jpg",
+      "arm": "./assets/textures/concrete_worn/arm.jpg",
+      "resolution": 1024,
+      "bytes": 335368,
+      "usage": "Hoover Dam monolith, cooling towers & viaducts",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    },
+    {
+      "id": "gravel_stones",
+      "albedo": "./assets/textures/gravel_stones/albedo.jpg",
+      "normal": "./assets/textures/gravel_stones/normal.jpg",
+      "arm": "./assets/textures/gravel_stones/arm.jpg",
+      "resolution": 1024,
+      "bytes": 1075129,
+      "usage": "Dusty off-road gravel verges & runoff tracks",
+      "note": "arm.jpg packs AO (R), Roughness (G), Metallic (B); normal.jpg uses OpenGL (+Y) tangent space for Three.js."
+    }
+  ],
+  "hdris": [
+    {
+      "id": "wasteland_clouds_1k",
+      "url": "./assets/textures/hdri/wasteland_clouds_1k.hdr",
+      "bytes": 1219444,
+      "usage": "USA golden-amber dusty sky (Mojave, Red Mesa, Texas Gulf)"
+    },
+    {
+      "id": "industrial_sunset_1k",
+      "url": "./assets/textures/hdri/industrial_sunset_1k.hdr",
+      "bytes": 1075650,
+      "usage": "Scorched blood-orange dusk (Detroit Foundry, Route 66, Menu/Boss)"
+    },
+    {
+      "id": "desert_clear_1k",
+      "url": "./assets/textures/hdri/desert_clear_1k.hdr",
+      "bytes": 1107348,
+      "usage": "Harsh bleached desert sun (Bonneville Flats, Hoover Dam)"
+    },
+    {
+      "id": "storm_overcast_1k",
+      "url": "./assets/textures/hdri/storm_overcast_1k.hdr",
+      "bytes": 1195816,
+      "usage": "Slate-grey overcast storm (Ruhrbahn Zero, Alpine Fracture)"
+    },
+    {
+      "id": "monsoon_dusk_1k",
+      "url": "./assets/textures/hdri/monsoon_dusk_1k.hdr",
+      "bytes": 1332398,
+      "usage": "Ochre-pink monsoon golden hour (Thar Monsoon Corridor)"
+    }
+  ]
+}

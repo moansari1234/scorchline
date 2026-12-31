@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0d0907" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="SCORCHLINE — Post-apocalyptic 3D combat racing across fractured highways, salt flats, ruined autobahns, and monsoon deserts."
+    />
+    <title>SCORCHLINE — Post-Apocalyptic Combat Racing</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230d0907'/%3E%3Cpath d='M10 46 28 18h12L22 46H10Zm22 0 18-28h6L38 46h-6Z' fill='%23ff6b1a'/%3E%3Cpath d='M8 50h48v4H8z' fill='%23e8b86d' opacity='.8'/%3E%3C/svg%3E"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0d0907;
+        color: #f3e5d0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" aria-label="SCORCHLINE 3D viewport"></div>
+    <div id="ui-root"></div>
+    <div id="boot-screen" role="status" aria-live="polite">
+      <div class="boot-mark">
+        <div class="boot-title">SCORCHLINE</div>
+        <div class="boot-sub">INITIALIZING WASTELAND ENGINE</div>
+        <div class="boot-bar"><span></span></div>
+      </div>
+    </div>
+    <noscript>
+      <div class="fatal-banner">
+        <strong>SCORCHLINE</strong> requires JavaScript and WebGL2 to run.
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
