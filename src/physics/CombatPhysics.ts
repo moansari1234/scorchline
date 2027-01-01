@@ -21,14 +21,20 @@ import {
   quatFromForwardUp,
   quatGetForward,
   quatGetRight,
+  quatRotateVec3,
   vec3Copy,
   vec3Set,
 } from '../core/math';
 import type {
   CombatEvent,
+  ConvoyPartId,
+  ConvoyState,
+  DebrisKind,
+  HarpoonState,
   TrackQuery,
   UpgradedVehicleSpec,
   Vec3,
+  VehicleControlInput,
   VehicleRuntimeState,
 } from '../core/types';
 
@@ -56,9 +62,11 @@ interface CombatTracker {
   nearMissTimers: Map<string, number>;
   shuntActiveTimer: number;
   shuntDir: -1 | 0 | 1;
+  wheelPullBias: number; // -1 left .. +1 right alignment pull when damaged
 }
 
 const _combatTrackers = new WeakMap<VehicleRuntimeState, CombatTracker>();
+let _debrisSeq = 0;
 
 function getTracker(state: VehicleRuntimeState): CombatTracker {
   let tracker = _combatTrackers.get(state);
@@ -69,6 +77,7 @@ function getTracker(state: VehicleRuntimeState): CombatTracker {
       nearMissTimers: new Map<string, number>(),
       shuntActiveTimer: 0,
       shuntDir: 0,
+      wheelPullBias: 0,
     };
     _combatTrackers.set(state, tracker);
   }
@@ -82,6 +91,62 @@ export function resetCombatTracker(state: VehicleRuntimeState): void {
   tracker.nearMissTimers.clear();
   tracker.shuntActiveTimer = 0;
   tracker.shuntDir = 0;
+  tracker.wheelPullBias = 0;
+}
+
+export function recordWheelPull(
+  state: VehicleRuntimeState,
+  sideSign: -1 | 1,
+  severity01: number,
+): void {
+  const tracker = getTracker(state);
+  tracker.wheelPullBias = clamp(
+    tracker.wheelPullBias + sideSign * clamp(severity01, 0.1, 0.8),
+    -1,
+    1,
+  );
+}
+
+export function getWheelPullBias(state: VehicleRuntimeState): number {
+  return getTracker(state).wheelPullBias;
+}
+
+export function dampWheelPull(state: VehicleRuntimeState, factor = 0.4): void {
+  const tracker = getTracker(state);
+  tracker.wheelPullBias *= factor;
+  if (Math.abs(tracker.wheelPullBias) < 0.04) tracker.wheelPullBias = 0;
+}
+
+export function clearWheelPull(state: VehicleRuntimeState): void {
+  getTracker(state).wheelPullBias = 0;
+}
+
+function emitDebrisEvent(
+  events: CombatEvent[],
+  actorId: string,
+  kind: DebrisKind,
+  pos: Vec3,
+  vel: Vec3,
+  colorHex: number,
+  scale = 1.0,
+  targetId?: string,
+): void {
+  _debrisSeq += 1;
+  events.push({
+    type: 'debris_spawn',
+    actorId,
+    targetId,
+    pos: { x: pos.x, y: pos.y, z: pos.z },
+    intensity: 0.9,
+    debris: {
+      id: `deb_${_debrisSeq}`,
+      kind,
+      pos: { x: pos.x, y: pos.y + 0.35, z: pos.z },
+      vel: { x: vel.x, y: vel.y, z: vel.z },
+      colorHex,
+      scale,
+    },
+  });
 }
 
 export function recordExternalHit(
@@ -354,6 +419,27 @@ function applyDamageAndCheckWreck(
       intensity: 1.0,
       damage,
     });
+    // Spawn tumbling persistent wheel + door wreckage on wreck
+    emitDebrisEvent(
+      events,
+      victim.id,
+      'wheel',
+      victim.pos,
+      { x: victim.vel.x * 0.5 + hitNormal.x * 8, y: 7.5, z: victim.vel.z * 0.5 + hitNormal.z * 8 },
+      0x26221e,
+      1.0,
+      attacker?.id,
+    );
+    emitDebrisEvent(
+      events,
+      victim.id,
+      'door',
+      victim.pos,
+      { x: victim.vel.x * 0.4 - hitNormal.x * 7, y: 6.2, z: victim.vel.z * 0.4 - hitNormal.z * 7 },
+      0x6b2f1b,
+      1.05,
+      attacker?.id,
+    );
 
     const killerId = attacker ? attacker.id : victimTracker.lastHitAgeSec < 5.0 ? victimTracker.lastAttackerId : null;
     if (killerId && killerId !== victim.id) {
@@ -614,6 +700,35 @@ export function resolveVehicleCollisions(
           if (bAdv > aAdv) addComboScore(b, SCORING_PARAMS.heavyRamScore);
         }
 
+        // Record directional wheel alignment pull damage on heavy hits
+        if (closureSpeed > 11) {
+          quatGetRight(_rightA, a.quat);
+          quatGetRight(_rightB, b.quat);
+          const sideA = _bestNormal.x * _rightA.x + _bestNormal.z * _rightA.z >= 0 ? 1 : -1;
+          const sideB = (-_bestNormal.x) * _rightB.x + (-_bestNormal.z) * _rightB.z >= 0 ? 1 : -1;
+          const pullSev = clamp((closureSpeed - 11) / 18, 0.25, 0.85);
+          if (dmgToA > 6) recordWheelPull(a, sideA, pullSev);
+          if (dmgToB > 6) recordWheelPull(b, sideB, pullSev);
+
+          // Spawn persistent metal road debris chunk on brutal impacts
+          const kindRoll = (_debrisSeq % 3);
+          const debKind: DebrisKind = kindRoll === 0 ? 'bumper' : kindRoll === 1 ? 'door' : 'wheel';
+          emitDebrisEvent(
+            events,
+            aAdv >= bAdv ? a.id : b.id,
+            debKind,
+            _contactPt,
+            {
+              x: 0.5 * (a.vel.x + b.vel.x) + _bestNormal.x * (aAdv >= bAdv ? 6.5 : -6.5),
+              y: 4.8 + Math.min(closureSpeed * 0.16, 4.5),
+              z: 0.5 * (a.vel.z + b.vel.z) + _bestNormal.z * (aAdv >= bAdv ? 6.5 : -6.5),
+            },
+            debKind === 'wheel' ? 0x1e1c1a : 0x5c2c1a,
+            1.0,
+            aAdv >= bAdv ? b.id : a.id,
+          );
+        }
+
         // Apply damage (check HP/wreck/takedown)
         applyDamageAndCheckWreck(b, a, dmgToB, events, _contactPt, _bestNormal, specLookup);
         applyDamageAndCheckWreck(a, b, dmgToA, events, _contactPt, _bestNormal, specLookup);
@@ -748,4 +863,335 @@ export function updateWreckAndRespawn(
     return false;
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Convoy Hunt Mode & Signature Harpoon Tether System (Overhaul #1 & #2)
+// ---------------------------------------------------------------------------
+
+const _harpoonPartLocal: Vec3 = { x: 0, y: 0, z: 0 };
+const _harpoonPartOff: Vec3 = { x: 0, y: 0, z: 0 };
+const HARPOON_RANGE_M = 30;
+const HARPOON_SNAP_RANGE_M = 36;
+const HARPOON_CONE_COS = Math.cos((38 * Math.PI) / 180);
+const HARPOON_ACTIVE_SEC = 2.8;
+const HARPOON_COOLDOWN_SEC = 5.5;
+
+export function createConvoyState(
+  bossVehicleId: string,
+  escortIds: readonly string[],
+): ConvoyState {
+  return {
+    active: true,
+    bossVehicleId,
+    escortIds: [...escortIds],
+    parts: [
+      { id: 'plow', label: 'PLOW', hp: 100, maxHp: 100, detached: false, localOffset: [0, 0.75, -3.2] },
+      { id: 'left_guard', label: 'GUARD', hp: 85, maxHp: 85, detached: false, localOffset: [-1.35, 1.05, 0.1] },
+      { id: 'fuel_tank', label: 'TANK', hp: 90, maxHp: 90, detached: false, localOffset: [1.1, 1.25, 1.5] },
+      { id: 'rear_door', label: 'DOOR', hp: 80, maxHp: 80, detached: false, localOffset: [0, 1.2, 3.1] },
+    ],
+    integrityFrac: 1.0,
+  };
+}
+
+export function createHarpoonState(ownerId = 'player'): HarpoonState {
+  return {
+    active: false,
+    ownerId,
+    targetId: null,
+    targetPartId: null,
+    tension: 0,
+    timerSec: 0,
+    maxRangeM: HARPOON_RANGE_M,
+    cooldownSec: 0,
+    lockedTargetId: null,
+    lockedPartId: null,
+  };
+}
+
+function findNearestIntactConvoyPart(
+  ownerPos: Vec3,
+  boss: VehicleRuntimeState,
+  convoy: ConvoyState,
+): ConvoyPartId | null {
+  let bestId: ConvoyPartId | null = null;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < convoy.parts.length; i++) {
+    const part = convoy.parts[i];
+    if (part.detached) continue;
+    vec3Set(_harpoonPartLocal, part.localOffset[0], part.localOffset[1], part.localOffset[2]);
+    quatRotateVec3(_harpoonPartOff, boss.quat, _harpoonPartLocal);
+    const dx = boss.pos.x + _harpoonPartOff.x - ownerPos.x;
+    const dy = boss.pos.y + _harpoonPartOff.y - ownerPos.y;
+    const dz = boss.pos.z + _harpoonPartOff.z - ownerPos.z;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestId = part.id;
+    }
+  }
+  return bestId;
+}
+
+export function getHarpoonAnchorPositions(
+  harpoon: HarpoonState,
+  owner: VehicleRuntimeState,
+  vehicles: readonly VehicleRuntimeState[],
+  convoy?: ConvoyState | null,
+): { start: Vec3; end: Vec3 } | null {
+  if (!harpoon.active || !harpoon.targetId) return null;
+  let target: VehicleRuntimeState | null = null;
+  for (let i = 0; i < vehicles.length; i++) {
+    if (vehicles[i].id === harpoon.targetId) {
+      target = vehicles[i];
+      break;
+    }
+  }
+  if (!target) return null;
+
+  quatGetForward(_fwdA, owner.quat);
+  const start: Vec3 = {
+    x: owner.pos.x + _fwdA.x * 1.6,
+    y: owner.pos.y + 0.55,
+    z: owner.pos.z + _fwdA.z * 1.6,
+  };
+  let end: Vec3 = { x: target.pos.x, y: target.pos.y + 0.4, z: target.pos.z };
+  if (convoy && harpoon.targetPartId && target.id === convoy.bossVehicleId) {
+    const part = convoy.parts.find((p) => p.id === harpoon.targetPartId);
+    if (part) {
+      vec3Set(_harpoonPartLocal, part.localOffset[0], part.localOffset[1], part.localOffset[2]);
+      quatRotateVec3(_harpoonPartOff, target.quat, _harpoonPartLocal);
+      end = {
+        x: target.pos.x + _harpoonPartOff.x,
+        y: target.pos.y + _harpoonPartOff.y,
+        z: target.pos.z + _harpoonPartOff.z,
+      };
+    }
+  }
+  return { start, end };
+}
+
+/**
+ * Update Signature Harpoon auto-lock, firing, lateral yank tension, drag, and RIP!
+ */
+export function updateHarpoonSystem(
+  harpoon: HarpoonState,
+  owner: VehicleRuntimeState,
+  ownerSpec: UpgradedVehicleSpec,
+  ownerInput: VehicleControlInput,
+  vehicles: readonly VehicleRuntimeState[],
+  getSpec: (state: VehicleRuntimeState) => UpgradedVehicleSpec,
+  dt: number,
+  events: CombatEvent[],
+  convoy?: ConvoyState | null,
+): void {
+  if (harpoon.cooldownSec > 0) {
+    harpoon.cooldownSec = Math.max(0, harpoon.cooldownSec - dt);
+  }
+  if (owner.wreckTimer > 0 || owner.raceFinished) {
+    harpoon.active = false;
+    harpoon.targetId = null;
+    harpoon.targetPartId = null;
+    harpoon.lockedTargetId = null;
+    harpoon.lockedPartId = null;
+    harpoon.tension = 0;
+    return;
+  }
+
+  quatGetForward(_fwdA, owner.quat);
+  quatGetRight(_rightA, owner.quat);
+
+  // 1. Auto-lock nearest enemy rig (or Convoy destructible part) within +-38 deg, 30 m
+  let bestTarget: VehicleRuntimeState | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (v.id === owner.id || v.wreckTimer > 0 || v.raceFinished) continue;
+    const dx = v.pos.x - owner.pos.x;
+    const dz = v.pos.z - owner.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 2 || dist > harpoon.maxRangeM) continue;
+    const dot = (dx * _fwdA.x + dz * _fwdA.z) / dist;
+    if (dot >= HARPOON_CONE_COS && dist < bestDist) {
+      bestDist = dist;
+      bestTarget = v;
+    }
+  }
+
+  harpoon.lockedTargetId = bestTarget ? bestTarget.id : null;
+  harpoon.lockedPartId =
+    bestTarget && convoy && convoy.active && bestTarget.id === convoy.bossVehicleId
+      ? findNearestIntactConvoyPart(owner.pos, bestTarget, convoy)
+      : null;
+
+  // 2. Fire / Latch on trigger (F / Right-Click / Touch)
+  if (ownerInput.harpoon && !harpoon.active && harpoon.cooldownSec <= 0 && bestTarget) {
+    harpoon.active = true;
+    harpoon.targetId = bestTarget.id;
+    harpoon.targetPartId = harpoon.lockedPartId;
+    harpoon.timerSec = HARPOON_ACTIVE_SEC;
+    harpoon.tension = 0.14;
+    events.push({
+      type: 'harpoon_fire',
+      actorId: owner.id,
+      targetId: bestTarget.id,
+      partId: harpoon.targetPartId ?? undefined,
+      pos: { x: owner.pos.x, y: owner.pos.y + 0.5, z: owner.pos.z },
+      intensity: 1.0,
+      label: 'LATCHED!',
+    });
+  }
+
+  // 3. Active tether pull, tension buildup, and RIP!
+  if (!harpoon.active || !harpoon.targetId) return;
+
+  let target: VehicleRuntimeState | null = null;
+  for (let i = 0; i < vehicles.length; i++) {
+    if (vehicles[i].id === harpoon.targetId) {
+      target = vehicles[i];
+      break;
+    }
+  }
+  if (!target || target.wreckTimer > 0) {
+    harpoon.active = false;
+    harpoon.targetId = null;
+    harpoon.targetPartId = null;
+    harpoon.tension = 0;
+    harpoon.cooldownSec = HARPOON_COOLDOWN_SEC;
+    return;
+  }
+
+  harpoon.timerSec -= dt;
+  const dx = target.pos.x - owner.pos.x;
+  const dz = target.pos.z - owner.pos.z;
+  const dist = Math.hypot(dx, dz) || 1;
+
+  if (harpoon.timerSec <= 0 || dist > HARPOON_SNAP_RANGE_M) {
+    harpoon.active = false;
+    harpoon.targetId = null;
+    harpoon.targetPartId = null;
+    harpoon.tension = 0;
+    harpoon.cooldownSec = HARPOON_COOLDOWN_SEC;
+    return;
+  }
+
+  const nx = dx / dist;
+  const nz = dz / dist;
+  const targetRightDot = nx * _rightA.x + nz * _rightA.z;
+  // Steering AWAY from target builds ferocious lateral yank tension!
+  const steerAway = Math.max(0, -ownerInput.steer * Math.sign(targetRightDot || 1)) * Math.abs(ownerInput.steer);
+  const distStretch = clamp((dist - 12) / 18, 0, 1);
+
+  const tensionRate =
+    0.18 +
+    (ownerInput.brake > 0.25 ? 0.52 * ownerInput.brake : 0) +
+    0.58 * steerAway +
+    0.26 * distStretch;
+  harpoon.tension = clamp(harpoon.tension + tensionRate * dt, 0, 1);
+
+  // Subtle physical tether drag connecting both rigs
+  const targetSpec = getSpec(target);
+  const invMO = 1 / ownerSpec.massKg;
+  const invMT = 1 / targetSpec.massKg;
+  const tetherForce = (1800 + 2800 * harpoon.tension) * (0.4 + 0.6 * distStretch);
+  owner.vel.x += nx * tetherForce * invMO * dt;
+  owner.vel.z += nz * tetherForce * invMO * dt;
+  target.vel.x -= nx * tetherForce * invMT * dt;
+  target.vel.z -= nz * tetherForce * invMT * dt;
+
+  // 4. RIP! — Detach door/bumper/wheel OR Convoy armor plate!
+  if (harpoon.tension >= 1.0) {
+    const ripPos: Vec3 = { x: target.pos.x, y: target.pos.y + 0.5, z: target.pos.z };
+    const ripNormal: Vec3 = { x: -nx, y: 0.25, z: -nz };
+    const yankSide = ownerInput.steer !== 0 ? Math.sign(ownerInput.steer) : -Math.sign(targetRightDot || 1);
+
+    // Physical knock & slowdown on victim
+    target.vel.x *= 0.8;
+    target.vel.z *= 0.8;
+    target.vel.x += _rightA.x * yankSide * 6.0;
+    target.vel.z += _rightA.z * yankSide * 6.0;
+    target.angVel.y = clamp(target.angVel.y + yankSide * 1.4, -COMBAT_PARAMS.maxYawRateRad, COMBAT_PARAMS.maxYawRateRad);
+
+    // Charge owner Nitro + Style score
+    owner.nitroFuel = Math.min(owner.nitroMax, owner.nitroFuel + 20 * ownerSpec.nitroChargeMult);
+    addComboScore(owner, 180);
+
+    const specLookup: Record<string, UpgradedVehicleSpec> = {
+      [ownerSpec.id]: ownerSpec,
+      [targetSpec.id]: targetSpec,
+    };
+
+    if (convoy && convoy.active && target.id === convoy.bossVehicleId && harpoon.targetPartId) {
+      const part = convoy.parts.find((p) => p.id === harpoon.targetPartId && !p.detached);
+      if (part) {
+        part.hp = 0;
+        part.detached = true;
+        const intactCount = convoy.parts.filter((p) => !p.detached).length;
+        convoy.integrityFrac = intactCount / Math.max(convoy.parts.length, 1);
+        vec3Set(_harpoonPartLocal, part.localOffset[0], part.localOffset[1], part.localOffset[2]);
+        quatRotateVec3(_harpoonPartOff, target.quat, _harpoonPartLocal);
+        const platePos: Vec3 = {
+          x: target.pos.x + _harpoonPartOff.x,
+          y: target.pos.y + _harpoonPartOff.y,
+          z: target.pos.z + _harpoonPartOff.z,
+        };
+        events.push({
+          type: 'convoy_part_rip',
+          actorId: owner.id,
+          targetId: target.id,
+          partId: part.id,
+          pos: platePos,
+          normal: ripNormal,
+          intensity: 1.0,
+          label: `${part.label} RIPPED!`,
+        });
+        emitDebrisEvent(
+          events,
+          owner.id,
+          'convoy_plate',
+          platePos,
+          { x: target.vel.x * 0.5 + ripNormal.x * 11, y: 7.0, z: target.vel.z * 0.5 + ripNormal.z * 11 },
+          0x8c3818,
+          1.35,
+          target.id,
+        );
+        const bossShock = Math.round(target.maxHp * 0.22);
+        applyDamageAndCheckWreck(target, owner, bossShock, events, platePos, ripNormal, specLookup);
+      }
+    } else {
+      const dmg = clamp(Math.round(32 + 13 * (ownerSpec.spikeMult / 1.58)), 32, 45);
+      const debKinds: DebrisKind[] = ['door', 'bumper', 'wheel'];
+      const debKind = debKinds[_debrisSeq % debKinds.length];
+      emitDebrisEvent(
+        events,
+        owner.id,
+        debKind,
+        ripPos,
+        { x: target.vel.x * 0.45 + ripNormal.x * 10, y: 6.5, z: target.vel.z * 0.45 + ripNormal.z * 10 },
+        debKind === 'wheel' ? 0x201d1b : 0x7c3318,
+        1.05,
+        target.id,
+      );
+      recordWheelPull(target, yankSide >= 0 ? 1 : -1, 0.55);
+      applyDamageAndCheckWreck(target, owner, dmg, events, ripPos, ripNormal, specLookup);
+    }
+
+    events.push({
+      type: 'harpoon_rip',
+      actorId: owner.id,
+      targetId: target.id,
+      partId: harpoon.targetPartId ?? undefined,
+      pos: ripPos,
+      normal: ripNormal,
+      intensity: 1.0,
+      label: 'RIP!',
+    });
+
+    harpoon.active = false;
+    harpoon.targetId = null;
+    harpoon.targetPartId = null;
+    harpoon.tension = 0;
+    harpoon.cooldownSec = HARPOON_COOLDOWN_SEC;
+  }
 }

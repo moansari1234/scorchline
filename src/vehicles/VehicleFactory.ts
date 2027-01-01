@@ -22,7 +22,9 @@ import { ASSET_BASE_URL, COLORBLIND_PALETTES, DEFAULT_PAINT_CHOICES } from '../c
 import { clamp, clamp01, damp, lerp } from '../core/math';
 import type {
   ColorblindMode,
+  ConvoyPartId,
   SurfaceId,
+  UpgradeLevels,
   VehicleId,
   VehiclePhysicsSpec,
 } from '../core/types';
@@ -139,6 +141,16 @@ export interface VehicleMeshHandle {
   setDamageLevel(hpRatio: number): void;
   setShieldActive(active: boolean, timeSec: number): void;
   setHeadlightsIntensity(intensity: number): void;
+  /** Toggle physical wasteland bolt-on upgrade meshes on the rig. */
+  setUpgradeVisuals(upgrades: Partial<UpgradeLevels>): void;
+  /** Show/hide the 4 destructible armor chunks used in Hunt the Convoy mode. */
+  setConvoyMode(active: boolean): void;
+  /** Detach or restore one of the 4 Convoy boss armor chunks. */
+  setConvoyPartDetached(partId: ConvoyPartId, detached: boolean): void;
+  /** World-space anchor position for a Convoy destructible armor chunk. */
+  getConvoyPartWorldAnchor(partId: ConvoyPartId, out?: THREE.Vector3): THREE.Vector3;
+  /** World-space position right above the hood/blower engine bay for cough smoke & fire. */
+  getHoodSmokeAnchor(out?: THREE.Vector3): THREE.Vector3;
   updateVisuals(dt: number, params: VehicleVisualUpdateParams): void;
   dispose(): void;
 }
@@ -146,6 +158,8 @@ export interface VehicleMeshHandle {
 export interface GarageStageHandle {
   readonly group: THREE.Group;
   readonly turntable: THREE.Group;
+  /** Fire electric blue-white welding arc flash + shower of bouncing orange welding sparks! */
+  triggerWeldSparks(intensity?: number): void;
   update(dt: number, elapsedSec: number): void;
   setAccentColor(hex: string): void;
   dispose(): void;
@@ -306,6 +320,10 @@ interface VehicleTextureCache {
   rallyStripeMap: THREE.CanvasTexture;
   contactShadowMap: THREE.CanvasTexture;
   glowHaloMap: THREE.CanvasTexture;
+  fireTongueMap: THREE.CanvasTexture;
+  grimeMap: THREE.CanvasTexture;
+  grimeRoughMap: THREE.CanvasTexture;
+  chainLinkMap: THREE.CanvasTexture;
   concretePitMap: THREE.CanvasTexture;
   concretePitBump: THREE.CanvasTexture;
 }
@@ -376,6 +394,10 @@ function getVehicleTextures(): VehicleTextureCache {
       rallyStripeMap: c,
       contactShadowMap: c,
       glowHaloMap: c,
+      fireTongueMap: c,
+      grimeMap: c,
+      grimeRoughMap: d,
+      chainLinkMap: c,
       concretePitMap: c,
       concretePitBump: d,
     };
@@ -715,6 +737,107 @@ function getVehicleTextures(): VehicleTextureCache {
   hlCtx.fillStyle = hlGrad;
   hlCtx.fillRect(0, 0, 128, 128);
 
+  // 11b-2) Organic turbulent flame tongue texture for roaring scrapyard barrel fire
+  const [ftCanvas, ftCtx] = makeCanvas(128, 256)!;
+  ftCtx.clearRect(0, 0, 128, 256);
+  const fBase = ftCtx.createRadialGradient(64, 198, 6, 64, 182, 58);
+  fBase.addColorStop(0, 'rgba(255, 224, 120, 0.96)');
+  fBase.addColorStop(0.32, 'rgba(255, 118, 24, 0.88)');
+  fBase.addColorStop(0.68, 'rgba(182, 42, 8, 0.54)');
+  fBase.addColorStop(1, 'rgba(90, 14, 4, 0.0)');
+  ftCtx.fillStyle = fBase;
+  ftCtx.beginPath();
+  ftCtx.ellipse(64, 178, 52, 74, 0, 0, Math.PI * 2);
+  ftCtx.fill();
+  // Wispy flickering upper licks tapering naturally upward
+  for (let i = 0; i < 6; i++) {
+    const cx = 42 + rng() * 44;
+    const cy = 62 + rng() * 98;
+    const rx = 14 + rng() * 20;
+    const ry = 36 + rng() * 48;
+    const lg = ftCtx.createRadialGradient(cx, cy + ry * 0.25, 2, cx, cy, ry);
+    lg.addColorStop(0, 'rgba(255, 148, 38, 0.72)');
+    lg.addColorStop(0.55, 'rgba(196, 48, 8, 0.42)');
+    lg.addColorStop(1, 'rgba(80, 10, 2, 0.0)');
+    ftCtx.fillStyle = lg;
+    ftCtx.beginPath();
+    ftCtx.ellipse(cx, cy, rx, ry, (rng() - 0.5) * 0.28, 0, Math.PI * 2);
+    ftCtx.fill();
+  }
+
+  // 11c) Neutral charcoal/soot/dust-grey wear overlay (ZERO muddy orange-brown wash!)
+  const [gmCanvas, gmCtx] = makeCanvas(512, 512)!;
+  const [grCanvas, grCtx] = makeCanvas(512, 512)!;
+  gmCtx.fillStyle = '#d8d8d6';
+  gmCtx.fillRect(0, 0, 512, 512);
+  grCtx.fillStyle = '#b4b4b4';
+  grCtx.fillRect(0, 0, 512, 512);
+  // Subtle neutral soot & dry dust mottling
+  for (let i = 0; i < 650; i++) {
+    const x = rng() * 512;
+    const y = rng() * 512;
+    const r = 4 + rng() * 28;
+    const pick = rng();
+    gmCtx.fillStyle =
+      pick < 0.5
+        ? `rgba(28, 30, 34, ${0.08 + rng() * 0.16})`
+        : `rgba(110, 108, 104, ${0.08 + rng() * 0.14})`;
+    gmCtx.beginPath();
+    gmCtx.arc(x, y, r, 0, Math.PI * 2);
+    gmCtx.fill();
+
+    grCtx.fillStyle = pick < 0.55 ? 'rgba(205,205,205,0.28)' : 'rgba(90,90,90,0.28)';
+    grCtx.beginPath();
+    grCtx.arc(x, y, r, 0, Math.PI * 2);
+    grCtx.fill();
+  }
+  // Vertical soot/oil drip runs
+  for (let i = 0; i < 55; i++) {
+    const x = rng() * 512;
+    const y = rng() * 320;
+    const len = 36 + rng() * 160;
+    const g = gmCtx.createLinearGradient(x, y, x, y + len);
+    g.addColorStop(0, 'rgba(18,20,22,0.42)');
+    g.addColorStop(1, 'rgba(18,20,22,0)');
+    gmCtx.fillStyle = g;
+    gmCtx.fillRect(x, y, 2 + rng() * 5, len);
+  }
+  // Raw brushed steel battle scratches (shinier in roughnessMap!)
+  for (let i = 0; i < 120; i++) {
+    const x = rng() * 512;
+    const y = rng() * 512;
+    const len = 12 + rng() * 68;
+    const ang = (rng() - 0.5) * 0.6;
+    gmCtx.strokeStyle = 'rgba(210,214,220,0.46)';
+    gmCtx.lineWidth = 0.8 + rng() * 1.2;
+    gmCtx.beginPath();
+    gmCtx.moveTo(x, y);
+    gmCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    gmCtx.stroke();
+    grCtx.strokeStyle = 'rgba(52,52,52,0.72)';
+    grCtx.lineWidth = 1.6;
+    grCtx.beginPath();
+    grCtx.moveTo(x, y);
+    grCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    grCtx.stroke();
+  }
+
+  // 11d) Rusted diamond chain-link fence alpha canvas (Night Scrapyard perimeter!)
+  const [clCanvas, clCtx] = makeCanvas(128, 128)!;
+  clCtx.clearRect(0, 0, 128, 128);
+  clCtx.strokeStyle = '#5e4534';
+  clCtx.lineWidth = 4;
+  for (let d = -128; d <= 256; d += 24) {
+    clCtx.beginPath();
+    clCtx.moveTo(d, 0);
+    clCtx.lineTo(d + 128, 128);
+    clCtx.stroke();
+    clCtx.beginPath();
+    clCtx.moveTo(d, 128);
+    clCtx.lineTo(d + 128, 0);
+    clCtx.stroke();
+  }
+
   // 12) Garage concrete pit floor
   const [cpCanvas, cpCtx] = makeCanvas(512, 512)!;
   const [cpbCanvas, cpbCtx] = makeCanvas(512, 512)!;
@@ -771,6 +894,10 @@ function getVehicleTextures(): VehicleTextureCache {
     rallyStripeMap: finalizeTex(rlCanvas, 1, 1, true),
     contactShadowMap: finalizeTex(csCanvas, 1, 1, true),
     glowHaloMap: finalizeTex(hlCanvas, 1, 1, true),
+    fireTongueMap: finalizeTex(ftCanvas, 1, 1, true),
+    grimeMap: finalizeTex(gmCanvas, 2.0, 2.0, true),
+    grimeRoughMap: finalizeTex(grCanvas, 2.0, 2.0, false),
+    chainLinkMap: finalizeTex(clCanvas, 6.0, 2.0, true),
     concretePitMap: finalizeTex(cpCanvas, 4, 4, true),
     concretePitBump: finalizeTex(cpbCanvas, 4, 4, false),
   };
@@ -778,6 +905,8 @@ function getVehicleTextures(): VehicleTextureCache {
   cachedTextures.contactShadowMap.wrapT = THREE.ClampToEdgeWrapping;
   cachedTextures.glowHaloMap.wrapS = THREE.ClampToEdgeWrapping;
   cachedTextures.glowHaloMap.wrapT = THREE.ClampToEdgeWrapping;
+  cachedTextures.fireTongueMap.wrapS = THREE.ClampToEdgeWrapping;
+  cachedTextures.fireTongueMap.wrapT = THREE.ClampToEdgeWrapping;
   return cachedTextures;
 }
 
@@ -891,10 +1020,54 @@ export function preloadRigGLB(specId: VehicleId): Promise<THREE.Group | null> {
         loader.load(
           url,
           (gltf) => {
+            // Strip detached floating rear nozzle cones (`noz_*`) baked into Blender kitbash chrome
+            const entry = manifest?.[specId] as (RigManifestEntry & { nitroAnchors?: readonly [number, number, number][] }) | undefined;
+            const anchors = entry?.nitroAnchors ?? [];
+            gltf.scene.updateMatrixWorld(true);
             gltf.scene.traverse((child) => {
-              if ((child as THREE.Mesh).isMesh) {
-                child.castShadow = true;
-                child.receiveShadow = true;
+              const mesh = child as THREE.Mesh;
+              if (!mesh.isMesh) return;
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+              const matName = ((mesh.material as THREE.Material | undefined)?.name || '').toLowerCase();
+              const isKitChrome =
+                anchors.length > 0 &&
+                (matName.includes('chrome') || matName.includes('exhaust_glow')) &&
+                (mesh.name.toLowerCase().includes('kitbash') || (mesh.parent?.name.toLowerCase().includes('kitbash') ?? false));
+              if (!isKitChrome) return;
+              const geom = mesh.geometry as THREE.BufferGeometry;
+              const posAttr = geom.attributes.position as THREE.BufferAttribute | undefined;
+              if (!posAttr) return;
+              const idx = geom.getIndex();
+              const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+              if (triCount <= 0) return;
+              const kept: number[] = [];
+              const vA = new THREE.Vector3();
+              const vB = new THREE.Vector3();
+              const vC = new THREE.Vector3();
+              for (let t = 0; t < triCount; t++) {
+                const i0 = idx ? idx.getX(t * 3) : t * 3;
+                const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+                const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+                vA.fromBufferAttribute(posAttr, i0).applyMatrix4(mesh.matrixWorld);
+                vB.fromBufferAttribute(posAttr, i1).applyMatrix4(mesh.matrixWorld);
+                vC.fromBufferAttribute(posAttr, i2).applyMatrix4(mesh.matrixWorld);
+                const cx = (vA.x + vB.x + vC.x) / 3;
+                const cy = (vA.y + vB.y + vC.y) / 3;
+                const cz = (vA.z + vB.z + vC.z) / 3;
+                let drop = false;
+                for (let k = 0; k < anchors.length; k++) {
+                  const [ax, ay, az] = anchors[k];
+                  if (Math.abs(cx - ax) < 0.24 && Math.abs(cy - ay) < 0.26 && cz > az - 0.34 && cz < az + 0.22) {
+                    drop = true;
+                    break;
+                  }
+                }
+                if (!drop) kept.push(i0, i1, i2);
+              }
+              if (kept.length !== triCount * 3) {
+                geom.setIndex(kept);
+                geom.computeBoundingSphere();
               }
             });
             rigGlbCache.set(specId, gltf.scene);
@@ -1759,31 +1932,31 @@ function buildNitroCone(
   );
   nitroMaterials.push(outerMat, innerMat);
 
-  const outer = new THREE.Mesh(gb.track(new THREE.ConeGeometry(0.18 * scale, 1.55 * scale, 10, 1, true)), outerMat);
+  // Tight razor-sharp orange-blue afterburner cones (ZERO milky white fog smear!)
+  const outer = new THREE.Mesh(gb.track(new THREE.ConeGeometry(0.11 * scale, 1.15 * scale, 10, 1, true)), outerMat);
   outer.rotation.x = Math.PI * 0.5;
-  outer.position.z = 0.74 * scale;
+  outer.position.z = 0.56 * scale;
   g.add(outer);
 
-  const inner = new THREE.Mesh(gb.track(new THREE.ConeGeometry(0.095 * scale, 1.08 * scale, 8, 1, true)), innerMat);
+  const inner = new THREE.Mesh(gb.track(new THREE.ConeGeometry(0.055 * scale, 0.78 * scale, 8, 1, true)), innerMat);
   inner.rotation.x = Math.PI * 0.5;
-  inner.position.z = 0.5 * scale;
+  inner.position.z = 0.38 * scale;
   g.add(inner);
 
-  // Additive radial halo sprite (blazing HDR flame glow even on Low preset w/ 0 composer passes!)
   const haloMat = gb.trackMat(
     new THREE.SpriteMaterial({
       map: tex.glowHaloMap,
-      color: new THREE.Color(2.2, 1.15, 0.35),
+      color: new THREE.Color(1.4, 0.68, 0.16),
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.28,
       toneMapped: false,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
   const halo = new THREE.Sprite(haloMat);
-  halo.position.z = 0.18 * scale;
-  halo.scale.setScalar(1.15 * scale);
+  halo.position.z = 0.14 * scale;
+  halo.scale.setScalar(0.52 * scale);
   g.add(halo);
 
   g.visible = false;
@@ -2719,13 +2892,97 @@ export function createVehicleMesh(
   let glbActive = false;
   let glbOwnedMats: THREE.Material[] = [];
   let glbBodyMats: Array<{ mat: THREE.MeshStandardMaterial; baseColor: THREE.Color; isPaintable: boolean }> = [];
-  let glbEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; baseEmissive: number; kind: 'head' | 'tail' | 'beacon' | 'furnace' }> = [];
+  let glbEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; baseEmissive: number; kind: 'head' | 'tail' | 'beacon' | 'furnace' | 'exhaust' }> = [];
   let glbWheelRigs: WheelRig[] = [];
   let glbBlowerPulleys: THREE.Object3D[] = [];
   let glbPennants: THREE.Object3D[] = [];
   let glbTurret: THREE.Object3D | null = null;
   let glbBodyRoot: THREE.Group | null = null;
   let glbWheelsRoot: THREE.Group | null = null;
+
+  // Cool-neutral steel/charcoal/olive tints (NO muddy terracotta clay wash!)
+  const GRIME_TINT: Readonly<Record<VehicleId, number>> = {
+    interceptor_v8: 0x9ea2a6,
+    dune_ripper: 0xc2a282,
+    twin_axle_muscle: 0xadb0b4,
+    euro_rally_scrapper: 0x969ca2,
+    war_hauler: 0x9c9f94,
+    autobahn_interceptor: 0x3b424a, // sleek dark satin carbon-charcoal stealth intercept!
+    kala_bhairav: 0xa2acb6,
+    wasteland_behemoth: 0x9a8884,
+  };
+  const grimeTintColor = new THREE.Color(GRIME_TINT[specId]);
+
+  // Physical bolt-on upgrade meshes mounted directly inside chassis!
+  const upgradeRoot = new THREE.Group();
+  upgradeRoot.name = 'UpgradeBoltOns';
+  chassis.add(upgradeRoot);
+  const armorBoltOns = new THREE.Group();
+  const weaponsBoltOns = new THREE.Group();
+  const nitroBoltOns = new THREE.Group();
+  const engineBoltOns = new THREE.Group();
+  armorBoltOns.visible = false;
+  weaponsBoltOns.visible = false;
+  nitroBoltOns.visible = false;
+  engineBoltOns.visible = false;
+  upgradeRoot.add(armorBoltOns, weaponsBoltOns, nitroBoltOns, engineBoltOns);
+
+  const halfW = dims.widthM * 0.46;
+  const halfL = dims.lengthM * 0.46;
+  // Armor bolt-ons: welded side steel skirt plates + windshield rebar bars
+  for (const s of [-1, 1]) {
+    armorBoltOns.add(gb.box(0.08, 0.34, dims.wheelbaseM * 0.62, mats.rust, s * (halfW + 0.04), dims.wheelRadiusM + 0.24, 0));
+  }
+  for (let i = -2; i <= 2; i++) {
+    armorBoltOns.add(gb.box(0.035, 0.36, 0.04, mats.steel, i * 0.24, dims.heightM * 0.72, -dims.wheelbaseM * 0.22, 0.48, 0, 0));
+  }
+  // Weapons bolt-ons: front serrated rebar ram spikes + side blade spurs
+  weaponsBoltOns.add(buildSpikedPlow(gb, mats, dims.widthM * 0.94, 0.34, 0.36, 5, false, false));
+  weaponsBoltOns.position.set(0, dims.wheelRadiusM * 0.65, -halfL - 0.14);
+  for (const s of [-1, 1]) {
+    weaponsBoltOns.add(gb.cone(0.055, 0.42, 5, mats.chrome, s * (halfW + 0.18), dims.wheelRadiusM * 0.4, halfL * 0.45, 0, 0, s < 0 ? Math.PI * 0.5 : -Math.PI * 0.5));
+  }
+  // Nitro bolt-ons: strapped rear twin rust-orange nitrous tanks + brass collars
+  for (const sx of [-0.34, 0.34]) {
+    const tank = buildFuelDrum(gb, mats, 0.16, 0.62, false);
+    tank.position.set(sx, dims.heightM * 0.56, halfL - 0.22);
+    tank.rotation.x = -0.22;
+    nitroBoltOns.add(tank);
+    nitroBoltOns.add(gb.cyl(0.17, 0.17, 0.06, 10, mats.coilOrange, sx, dims.heightM * 0.64, halfL - 0.18, -0.22, 0, 0));
+  }
+  // Engine bolt-ons: steel hood intake brace + flared twin exhaust extensions
+  engineBoltOns.add(gb.box(0.68, 0.08, 0.56, mats.chrome, 0, dims.heightM * 0.58, -halfL * 0.48));
+  for (const sx of [-0.38, 0.38]) {
+    engineBoltOns.add(gb.cyl(0.075, 0.06, 0.44, 8, mats.chrome, sx, dims.wheelRadiusM * 0.72, halfL + 0.08, Math.PI * 0.5, 0, 0));
+  }
+
+  // 4 Destructible Convoy Boss Armor Chunks (only shown when setConvoyMode(true)!)
+  const convoyGroup = new THREE.Group();
+  convoyGroup.name = 'ConvoyArmorParts';
+  convoyGroup.visible = false;
+  chassis.add(convoyGroup);
+  const convoyParts: Record<ConvoyPartId, THREE.Group> = {
+    plow: new THREE.Group(),
+    left_guard: new THREE.Group(),
+    fuel_tank: new THREE.Group(),
+    rear_door: new THREE.Group(),
+  };
+  convoyParts.plow.position.set(0, dims.wheelRadiusM * 0.72, -halfL - 0.28);
+  convoyParts.plow.add(buildSpikedPlow(gb, mats, dims.widthM * 1.12, 0.72, 0.64, 7, true, true));
+
+  convoyParts.left_guard.position.set(-halfW - 0.18, dims.wheelRadiusM + 0.48, 0.2);
+  convoyParts.left_guard.add(gb.box(0.18, 0.66, dims.lengthM * 0.54, mats.hazard, 0, 0, 0));
+  convoyParts.left_guard.add(gb.box(0.24, 0.14, dims.lengthM * 0.56, mats.rust, 0, 0.28, 0));
+
+  convoyParts.fuel_tank.position.set(0, dims.heightM * 0.72, halfL * 0.38);
+  convoyParts.fuel_tank.add(buildFuelDrum(gb, mats, 0.52, dims.widthM * 0.76, true));
+  convoyParts.fuel_tank.add(gb.cyl(0.54, 0.54, 0.28, 12, mats.hazard, 0, 0, 0, 0, 0, Math.PI * 0.5));
+
+  convoyParts.rear_door.position.set(0, dims.wheelRadiusM + 0.68, halfL + 0.16);
+  convoyParts.rear_door.add(gb.box(dims.widthM * 0.76, 0.96, 0.16, mats.rust, 0, 0, 0));
+  convoyParts.rear_door.add(gb.box(dims.widthM * 0.68, 0.22, 0.2, mats.hazard, 0, 0.1, 0));
+
+  convoyGroup.add(convoyParts.plow, convoyParts.left_guard, convoyParts.fuel_tank, convoyParts.rear_door);
 
   // Keep references to procedural nodes so we hide them cleanly once GLB mounts
   const proceduralBodyChildren = [...chassis.children];
@@ -2884,31 +3141,65 @@ export function createVehicleMesh(
           (nameL.startsWith('mat_paint') && !nameL.includes('secondary'));
 
         if (isEmissive) {
-          m.toneMapped = false;
-          if (isHead) {
-            m.emissive.setHex(specId === 'autobahn_interceptor' ? 0xaad8ff : 0xffcb78);
-            m.emissiveIntensity = Math.max(2.4, m.emissiveIntensity || 0);
-            glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'head' });
-          } else if (isTail) {
-            m.emissive.setHex(0xe61c10);
-            m.emissiveIntensity = Math.max(2.0, m.emissiveIntensity || 0);
-            glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'tail' });
-          } else if (isBeacon) {
-            m.emissive.setHex(0xff8c1a);
-            m.emissiveIntensity = Math.max(2.4, m.emissiveIntensity || 0);
-            glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'beacon' });
-          } else if (isExhaustGlow) {
-            m.emissive.setHex(0xff6b14);
-            m.emissiveIntensity = Math.max(2.6, m.emissiveIntensity || 0);
-            glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'furnace' });
-          } else if (isFurnace) {
-            m.emissive.setHex(0xff420a);
-            m.emissiveIntensity = Math.max(3.6, m.emissiveIntensity || 0);
-            glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'furnace' });
+          if (isExhaustGlow) {
+            // OFF/dark soot at idle so ZERO floating white exhaust cones appear on Title/Garage!
+            m.toneMapped = true;
+            m.color.setHex(0x14100d);
+            m.emissive.setHex(0x110d0a);
+            m.emissiveIntensity = 0;
+            glbEmissiveMats.push({ mat: m, baseEmissive: 0, kind: 'exhaust' });
+          } else {
+            m.toneMapped = false;
+            if (isHead) {
+              m.emissive.setHex(specId === 'autobahn_interceptor' ? 0xdde8ff : 0xffcb78);
+              m.emissiveIntensity = Math.max(2.4, m.emissiveIntensity || 0);
+              glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'head' });
+            } else if (isTail) {
+              m.emissive.setHex(0xe61c10);
+              m.emissiveIntensity = Math.max(2.0, m.emissiveIntensity || 0);
+              glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'tail' });
+            } else if (isBeacon) {
+              m.emissive.setHex(0xff8c1a);
+              m.emissiveIntensity = Math.max(2.4, m.emissiveIntensity || 0);
+              glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'beacon' });
+            } else if (isFurnace) {
+              m.emissive.setHex(0xff420a);
+              m.emissiveIntensity = Math.max(3.6, m.emissiveIntensity || 0);
+              glbEmissiveMats.push({ mat: m, baseEmissive: m.emissiveIntensity, kind: 'furnace' });
+            }
           }
         } else if (!isGlass && m.isMeshStandardMaterial) {
-          // Preserve baked PBR albedo/normal/roughness/metalness and layer our shared Fresnel rim!
-          const rimMult = nameL.includes('chrome') || nameL.includes('gold') ? 1.15 : nameL.includes('rubber') ? 0.25 : 0.62;
+          // Dirty up ALL 8 rigs with wasteland grime/soot/oil roughness & dark tint!
+          if (isWheelChild) {
+            // Deep matte soot-black rubber (NOT brown clay!)
+            m.transparent = false;
+            m.alphaTest = 0;
+            m.roughness = 0.88;
+            m.metalness = 0.08;
+            m.color.multiplyScalar(0.54);
+          } else if (isPaintable) {
+            m.color.multiply(grimeTintColor);
+            if (specId === 'autobahn_interceptor') {
+              m.roughness = 0.34;
+              m.metalness = 0.68;
+              m.envMapIntensity = 1.3;
+            } else {
+              // Preserve crisp metallic/painted panel contrast instead of flat matte clay!
+              m.roughness = Math.max(m.roughness, 0.56);
+              m.metalness = Math.max(m.metalness, 0.32);
+              m.envMapIntensity = 0.98;
+            }
+          } else if (nameL.includes('chrome')) {
+            // Crisp dark metallic gunmetal steel (reflects dusk sky cleanly, zero white glare!)
+            m.color.setHex(0x88929c);
+            m.roughness = 0.28;
+            m.metalness = 0.9;
+            m.envMapIntensity = 1.2;
+          } else if (nameL.includes('rust') || nameL.includes('armor')) {
+            m.color.multiplyScalar(0.76);
+            m.roughness = Math.max(m.roughness, 0.86);
+          }
+          const rimMult = nameL.includes('gold') ? 0.72 : nameL.includes('chrome') ? 0.42 : nameL.includes('rubber') ? 0.14 : 0.44;
           enhanceWithFresnelRim(m, rimMult, 'glb_veh');
           glbBodyMats.push({ mat: m, baseColor: m.color.clone(), isPaintable });
         }
@@ -3003,17 +3294,16 @@ export function createVehicleMesh(
     glbBlowerPulleys = foundBlower;
     glbTurret = foundTurret;
 
-    // Re-anchor HDR nitro flame cones + VFX exhaust anchors at `nitro_l` / `nitro_r`!
+    // Re-anchor HDR nitro flame cones tucked flush into real exhaust nozzles (NEVER floating behind!)
     if (nitroNodes.length > 0) {
       const exhaustPositions: THREE.Vector3[] = [];
       for (let i = 0; i < nitroNodes.length; i++) {
         tmpPos.setFromMatrixPosition(nitroNodes[i].matrixWorld).applyMatrix4(invClone);
         exhaustPositions.push(tmpPos.clone());
         if (i < nitroFlames.length) {
-          nitroFlames[i].position.copy(tmpPos);
+          nitroFlames[i].position.set(tmpPos.x, tmpPos.y, tmpPos.z - 0.16);
         }
       }
-      // Update exhaustAnchors array in-place (preserving external readonly reference)
       ctx.exhaustAnchors.length = 0;
       for (const ep of exhaustPositions) ctx.exhaustAnchors.push(ep);
     }
@@ -3111,12 +3401,19 @@ export function createVehicleMesh(
     mats.headlight.emissiveIntensity = headlightBaseIntensity * flicker;
     mats.brakeLight.emissiveIntensity = brake > 0.1 ? 3.2 : 0.7;
     mats.taillight.emissiveIntensity = brake > 0.1 ? 2.6 : 1.4;
+    const nitroOn = Boolean(params.nitroActive);
     for (let i = 0; i < glbEmissiveMats.length; i++) {
       const em = glbEmissiveMats[i];
       if (em.kind === 'head') em.mat.emissiveIntensity = headlightBaseIntensity * flicker;
       else if (em.kind === 'tail') em.mat.emissiveIntensity = brake > 0.1 ? 3.2 : 1.6;
       else if (em.kind === 'beacon') em.mat.emissiveIntensity = 1.6 + 2.8 * (0.5 + 0.5 * Math.sin(t * 11 + i * 1.5));
       else if (em.kind === 'furnace') em.mat.emissiveIntensity = 2.6 + throttle * 1.8 + Math.sin(t * 16) * 0.4;
+      else if (em.kind === 'exhaust') {
+        // Strictly dark soot when idle — blazing HDR orange only while Nitro fires!
+        em.mat.toneMapped = !nitroOn;
+        em.mat.emissive.setHex(nitroOn ? 0xff6b14 : 0x110d0a);
+        em.mat.emissiveIntensity = nitroOn ? 3.2 : 0;
+      }
     }
 
     // Beacon pulse & GPU SSS wind cloth animation!
@@ -3139,14 +3436,15 @@ export function createVehicleMesh(
       }
     }
 
-    // HDR Nitro afterburner flame cones (intensity scaled > 1.05 for crisp selective bloom!)
-    const nitroOn = Boolean(params.nitroActive);
+    // HDR Nitro afterburner flame cones — hidden at scale 0 when idle!
     for (let i = 0; i < nitroFlames.length; i++) {
       const f = nitroFlames[i];
       f.visible = nitroOn;
       if (nitroOn) {
         const flick = 0.82 + 0.36 * Math.abs(Math.sin(t * 48 + i * 2.1));
         f.scale.set(0.92 + 0.14 * flick, 0.92 + 0.14 * flick, flick * (1.05 + (params.nitroHeat ?? 0) * 0.25));
+      } else {
+        f.scale.setScalar(0.0001);
       }
     }
     for (let i = 0; i < nitroMaterials.length; i++) {
@@ -3179,6 +3477,32 @@ export function createVehicleMesh(
     for (const m of mats.owned) m.dispose();
   };
 
+  const setUpgradeVisuals = (upgrades: Partial<UpgradeLevels>) => {
+    armorBoltOns.visible = (upgrades.armor ?? 0) >= 1;
+    weaponsBoltOns.visible = (upgrades.ramWeapons ?? 0) >= 1;
+    nitroBoltOns.visible = (upgrades.nitro ?? 0) >= 1;
+    engineBoltOns.visible = (upgrades.engine ?? 0) >= 1;
+  };
+
+  const setConvoyMode = (active: boolean) => {
+    convoyGroup.visible = active;
+  };
+
+  const setConvoyPartDetached = (partId: ConvoyPartId, detached: boolean) => {
+    convoyParts[partId].visible = !detached;
+  };
+
+  const getConvoyPartWorldAnchor = (partId: ConvoyPartId, out = new THREE.Vector3()): THREE.Vector3 => {
+    root.updateMatrixWorld(true);
+    return convoyParts[partId].getWorldPosition(out);
+  };
+
+  const getHoodSmokeAnchor = (out = new THREE.Vector3()): THREE.Vector3 => {
+    root.updateMatrixWorld(true);
+    out.copy(ctx.engineAnchor);
+    return chassis.localToWorld(out);
+  };
+
   return {
     specId,
     dims,
@@ -3207,19 +3531,24 @@ export function createVehicleMesh(
     setDamageLevel,
     setShieldActive,
     setHeadlightsIntensity,
+    setUpgradeVisuals,
+    setConvoyMode,
+    setConvoyPartDetached,
+    getConvoyPartWorldAnchor,
+    getHoodSmokeAnchor,
     updateVisuals,
     dispose,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Moody Industrial Concrete & Steel Garage Turntable Stage
+// Moody NIGHT SCRAPYARD Stage (zero showroom blue, fire barrel, bare lamp, welds!)
 // ---------------------------------------------------------------------------
 
 export function createGarageStage(): GarageStageHandle {
   const tex = getVehicleTextures();
   const group = new THREE.Group();
-  group.name = 'GarageStage';
+  group.name = 'NightScrapyardStage';
 
   const ownedGeoms: THREE.BufferGeometry[] = [];
   const ownedMats: THREE.Material[] = [];
@@ -3232,213 +3561,228 @@ export function createGarageStage(): GarageStageHandle {
     return m;
   };
 
-  const floorMat = trackM(
+  // Dark wet reflective concrete/asphalt hangar floor (shows subtle dusk sky sheen!)
+  const yardMat = trackM(
     new THREE.MeshStandardMaterial({
-      color: 0x625a50,
+      color: 0x2a3036,
       map: tex.concretePitMap,
       bumpMap: tex.concretePitBump,
-      bumpScale: 0.04,
-      roughness: 0.86,
-      metalness: 0.14,
+      bumpScale: 0.045,
+      roughness: 0.42,
+      metalness: 0.28,
+      envMapIntensity: 1.05,
     }),
-  );
-  const deckMat = trackM(
-    enhanceWithFresnelRim(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b3835,
-        map: tex.steelMap,
-        bumpMap: tex.diamondBump,
-        bumpScale: 0.032,
-        roughness: 0.42,
-        metalness: 0.84,
-      }),
-      0.45,
-      'garage_std',
-    ),
   );
   const rustMat = trackM(
-    enhanceWithFresnelRim(
-      new THREE.MeshStandardMaterial({
-        color: 0xa66b46,
-        map: tex.rustMap,
-        bumpMap: tex.rustBump,
-        bumpScale: 0.048,
-        roughness: 0.9,
-        metalness: 0.14,
-      }),
-      0.4,
-      'garage_std',
-    ),
+    new THREE.MeshStandardMaterial({
+      color: 0x48382c,
+      map: tex.rustMap,
+      bumpMap: tex.rustBump,
+      bumpScale: 0.05,
+      roughness: 0.88,
+      metalness: 0.34,
+    }),
   );
   const corrMat = trackM(
-    enhanceWithFresnelRim(
-      new THREE.MeshStandardMaterial({
-        color: 0x8a6d56,
-        map: tex.corrugatedMap,
-        bumpMap: tex.corrugatedBump,
-        bumpScale: 0.055,
-        roughness: 0.86,
-        metalness: 0.22,
-      }),
-      0.32,
-      'garage_std',
-    ),
-  );
-  const hazardMat = trackM(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: tex.hazardMap,
-      roughness: 0.62,
-      metalness: 0.28,
+      color: 0x2b3136,
+      map: tex.corrugatedMap,
+      bumpMap: tex.corrugatedBump,
+      bumpScale: 0.05,
+      roughness: 0.76,
+      metalness: 0.46,
     }),
   );
-  const accentRingMat = trackM(
+  const fenceMat = trackM(
     new THREE.MeshStandardMaterial({
-      color: 0xff8c24,
-      emissive: new THREE.Color(0xff6b14),
-      emissiveIntensity: 2.2,
-      toneMapped: false,
-      roughness: 0.3,
-      metalness: 0.2,
+      color: 0x525860,
+      map: tex.chainLinkMap,
+      transparent: true,
+      alphaTest: 0.25,
+      roughness: 0.72,
+      metalness: 0.68,
+      side: THREE.DoubleSide,
     }),
   );
-  const lampBulbMat = trackM(
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.85, 1.05), toneMapped: false }),
+  const tireMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: 0x181a1c,
+      map: tex.tireMap,
+      roughness: 0.92,
+      metalness: 0.06,
+    }),
   );
-  const coolRimBulbMat = trackM(
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.9, 1.75, 2.8), toneMapped: false }),
+  // Cinematic dusk teal-to-amber sky dome (kills pitch-black void!)
+  const duskSkyMat = trackM(
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uTop: { value: new THREE.Color(0x162638) },
+        uMid: { value: new THREE.Color(0x2d4054) },
+        uHorizon: { value: new THREE.Color(0x7a4622) },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uTop;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        varying vec3 vDir;
+        void main() {
+          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.28, h));
+          col = mix(col, uTop, smoothstep(0.24, 0.85, h));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    }),
   );
 
-  // Outer concrete scrap-pit floor
-  const outerFloor = new THREE.Mesh(trackG(new THREE.CircleGeometry(24, 48)), floorMat);
-  outerFloor.rotation.x = -Math.PI * 0.5;
-  outerFloor.position.y = -0.02;
-  outerFloor.receiveShadow = true;
-  group.add(outerFloor);
+  // Gritty wet asphalt scrapyard slab + dusk gradient dome
+  const yard = new THREE.Mesh(trackG(new THREE.CircleGeometry(34, 48)), yardMat);
+  yard.rotation.x = -Math.PI * 0.5;
+  yard.position.y = -0.01;
+  yard.receiveShadow = true;
+  group.add(yard);
 
-  // Rotating diamond-plate turntable platform (radius 4.8m, top flush at y=0!)
+  const skyDome = new THREE.Mesh(trackG(new THREE.SphereGeometry(32, 24, 14)), duskSkyMat);
+  group.add(skyDome);
+
+  // Subtle hangar steel overhead arch truss framing silhouette cleanly
+  for (const az of [-3.2, 3.2]) {
+    for (const sx of [-7.6, 7.6]) {
+      const col = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.38, 7.8, 0.38)), corrMat);
+      col.position.set(sx, 3.9, az);
+      group.add(col);
+    }
+    const truss = new THREE.Mesh(trackG(new THREE.BoxGeometry(15.6, 0.34, 0.34)), corrMat);
+    truss.position.set(0, 7.6, az);
+    group.add(truss);
+  }
+
+  // Subtle turntable group retained at origin so car rotates smoothly if dragged/idled
   const turntable = new THREE.Group();
-  turntable.name = 'GarageTurntable';
-  const deck = new THREE.Mesh(trackG(new THREE.CylinderGeometry(4.65, 4.85, 0.22, 48)), deckMat);
-  deck.position.y = -0.11;
-  deck.receiveShadow = true;
-  turntable.add(deck);
-
-  const hazardLip = new THREE.Mesh(trackG(new THREE.TorusGeometry(4.78, 0.11, 8, 56)), hazardMat);
-  hazardLip.rotation.x = Math.PI * 0.5;
-  hazardLip.position.y = -0.06;
-  turntable.add(hazardLip);
-
-  const glowRing = new THREE.Mesh(trackG(new THREE.TorusGeometry(4.56, 0.045, 8, 64)), accentRingMat);
-  glowRing.rotation.x = Math.PI * 0.5;
-  glowRing.position.y = 0.015;
-  turntable.add(glowRing);
-
+  turntable.name = 'ScrapyardPad';
   group.add(turntable);
 
-  // Full 360° continuous concrete retaining wall cylinder (eliminates black voids!)
-  const backingWallMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0x2a231e,
-      map: tex.concretePitMap,
-      bumpMap: tex.concretePitBump,
-      bumpScale: 0.05,
-      roughness: 0.94,
-      metalness: 0.08,
-      side: THREE.BackSide,
-    }),
-  );
-  const outerDrum = new THREE.Mesh(
-    trackG(new THREE.CylinderGeometry(12.6, 12.6, 12.0, 36, 1, true)),
-    backingWallMat,
-  );
-  outerDrum.position.y = 5.6;
-  outerDrum.receiveShadow = true;
-  group.add(outerDrum);
-
-  // Dark industrial overhead ceiling dome cap closing the scrap-pit silhouette
-  const ceilingCap = new THREE.Mesh(trackG(new THREE.CircleGeometry(12.8, 36)), backingWallMat);
-  ceilingCap.rotation.x = Math.PI * 0.5;
-  ceilingCap.position.y = 11.4;
-  group.add(ceilingCap);
-
-  // 18 overlapping corrugated steel blast panels forming a continuous scrap-pit ring
-  const wallCount = 18;
-  for (let i = 0; i < wallCount; i++) {
-    const ang = (i / wallCount) * Math.PI * 2;
-    const rad = 11.95;
-    const panel = new THREE.Mesh(trackG(new THREE.BoxGeometry(4.45, 6.8, 0.28)), corrMat);
-    panel.position.set(Math.sin(ang) * rad, 3.35, -Math.cos(ang) * rad);
-    panel.rotation.y = -ang;
+  // Rusted chain-link perimeter fence + dark corrugated junkyard walls
+  const segCount = 16;
+  const fenceRad = 11.4;
+  for (let i = 0; i < segCount; i++) {
+    const a = (i / segCount) * Math.PI * 2;
+    const isSolid = i % 3 !== 1;
+    const panel = new THREE.Mesh(
+      trackG(new THREE.BoxGeometry(4.6, isSolid ? 3.8 : 4.2, isSolid ? 0.2 : 0.04)),
+      isSolid ? corrMat : fenceMat,
+    );
+    panel.position.set(Math.sin(a) * fenceRad, isSolid ? 1.85 : 2.05, -Math.cos(a) * fenceRad);
+    panel.rotation.y = -a;
     panel.receiveShadow = true;
-    panel.castShadow = true;
     group.add(panel);
 
-    const post = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.32, 7.6, 0.42)), rustMat);
-    post.position.set(Math.sin(ang) * (rad - 0.16), 3.7, -Math.cos(ang) * (rad - 0.16));
-    post.rotation.y = -ang;
+    const post = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.1, 0.12, 4.6, 7)), rustMat);
+    post.position.set(Math.sin(a) * (fenceRad - 0.14), 2.3, -Math.cos(a) * (fenceRad - 0.14));
     group.add(post);
   }
 
-  // Overhead steel I-beam lighting gantry arch
-  for (const s of [-1, 1]) {
-    const pillar = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.42, 7.2, 0.42)), rustMat);
-    pillar.position.set(s * 6.8, 3.6, 0);
-    pillar.castShadow = true;
-    group.add(pillar);
-  }
-  const beam = new THREE.Mesh(trackG(new THREE.BoxGeometry(14.2, 0.44, 0.44)), rustMat);
-  beam.position.set(0, 7.05, 0);
-  beam.castShadow = true;
-  group.add(beam);
-
-  for (const ox of [-3.4, 0, 3.4]) {
-    const lampShade = new THREE.Mesh(trackG(new THREE.ConeGeometry(0.48, 0.36, 10, 1, true)), rustMat);
-    lampShade.position.set(ox, 6.62, 0);
-    group.add(lampShade);
-    const bulb = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.18, 8, 8)), ox < 0 ? coolRimBulbMat : lampBulbMat);
-    bulb.position.set(ox, 6.52, 0);
-    group.add(bulb);
-  }
-
-  // Stacked rusted oil drums & spare monster tires flanking pit perimeter
-  const drumMat = trackM(
-    new THREE.MeshStandardMaterial({ color: 0x8f4628, map: tex.rustMap, roughness: 0.86, metalness: 0.52 }),
-  );
-  const tireMat = trackM(
-    new THREE.MeshStandardMaterial({ color: 0x1e1b18, map: tex.tireMap, roughness: 0.92, metalness: 0.05 }),
-  );
-  const drumCoords: [number, number, number][] = [
-    [-6.2, 0.45, -4.6],
-    [-5.45, 0.45, -5.0],
-    [-5.85, 1.35, -4.8],
-    [6.1, 0.45, -4.4],
-    [6.8, 0.45, -3.7],
-    [5.8, 0.45, 4.9],
-  ];
-  for (const [dx, dy, dz] of drumCoords) {
-    const d = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.32, 0.32, 0.9, 12)), drumMat);
+  // Stacked rusted scrap barrels & spare tires around the yard
+  for (const [dx, dy, dz] of [
+    [-5.8, 0.45, -4.4],
+    [-5.0, 0.45, -4.7],
+    [-5.4, 1.35, -4.55],
+    [6.2, 0.45, -4.2],
+    [6.9, 0.45, -3.4],
+    [-6.6, 0.45, 3.2],
+  ] as [number, number, number][]) {
+    const d = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.32, 0.32, 0.9, 10)), rustMat);
     d.position.set(dx, dy, dz);
     d.castShadow = true;
     d.receiveShadow = true;
     group.add(d);
   }
-  const tireCoords: [number, number, number][] = [
-    [-6.4, 0.22, 3.8],
-    [-6.35, 0.58, 3.85],
-    [6.6, 0.22, -1.8],
-  ];
-  for (const [tx, ty, tz] of tireCoords) {
-    const tr = new THREE.Mesh(trackG(new THREE.TorusGeometry(0.42, 0.2, 10, 18)), tireMat);
+  for (const [tx, ty, tz] of [
+    [-6.1, 0.2, 3.6],
+    [-6.05, 0.56, 3.65],
+    [5.8, 0.2, 4.1],
+    [5.85, 0.56, 4.1],
+  ] as [number, number, number][]) {
+    const tr = new THREE.Mesh(trackG(new THREE.TorusGeometry(0.42, 0.2, 8, 16)), tireMat);
     tr.rotation.x = Math.PI * 0.5;
     tr.position.set(tx, ty, tz);
-    tr.castShadow = true;
     group.add(tr);
   }
 
-  // Stage lights (warm sodium key + cool steel rim + ambient pit fill)
-  const keySpot = new THREE.SpotLight(0xffb86c, 72, 28, Math.PI * 0.28, 0.55, 1.35);
-  keySpot.position.set(4.2, 6.4, 3.6);
+  // Removed bright orange wreck_coupe/flatbed background clutter — keep dark industrial silhouettes only!
+  // Compact restrained oil fire-barrel tucked cleanly back-right
+  const fireBarrel = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.32, 0.3, 0.88, 12)), rustMat);
+  fireBarrel.position.set(4.8, 0.44, -4.2);
+  fireBarrel.castShadow = true;
+  group.add(fireBarrel);
+
+  const flameTongues: Array<{ sprite: THREE.Sprite; baseX: number; baseZ: number; baseY: number; sx: number; sy: number; phase: number; speed: number }> = [];
+  for (let i = 0; i < 6; i++) {
+    const core = i < 2;
+    const tMat = trackM(
+      new THREE.SpriteMaterial({
+        map: tex.fireTongueMap,
+        color: core ? new THREE.Color(1.22, 0.72, 0.24) : new THREE.Color(1.08, 0.36, 0.06),
+        transparent: true,
+        opacity: core ? 0.62 : 0.48,
+        toneMapped: false,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    const sp = new THREE.Sprite(tMat);
+    const angle = (i / 6) * Math.PI * 2;
+    const rad = core ? 0.04 : 0.11;
+    const sx = core ? 0.42 : 0.56 + (i % 2) * 0.08;
+    const sy = core ? 0.68 : 0.78 + (i % 2) * 0.18;
+    const baseY = 0.92 + sy * 0.22;
+    sp.position.set(4.8 + Math.cos(angle) * rad, baseY, -4.2 + Math.sin(angle) * rad);
+    sp.scale.set(sx, sy, 1);
+    group.add(sp);
+    flameTongues.push({
+      sprite: sp,
+      baseX: 4.8 + Math.cos(angle) * rad,
+      baseZ: -4.2 + Math.sin(angle) * rad,
+      baseY,
+      sx,
+      sy,
+      phase: i * 1.73,
+      speed: 7.5 + (i % 3) * 2.2,
+    });
+  }
+  const fireHaloMat = trackM(
+    new THREE.SpriteMaterial({
+      map: tex.glowHaloMap,
+      color: new THREE.Color(1.0, 0.38, 0.06),
+      transparent: true,
+      opacity: 0.24,
+      toneMapped: false,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const fireHalo = new THREE.Sprite(fireHaloMat);
+  fireHalo.position.set(4.8, 1.15, -4.2);
+  fireHalo.scale.setScalar(1.05);
+  group.add(fireHalo);
+
+  const fireLight = new THREE.PointLight(0xe87b2e, 18, 18, 1.45);
+  fireLight.position.set(4.8, 1.6, -4.2);
+  group.add(fireLight);
+
+  // Hollywood Teal-and-Orange 3-Point Dusk Lighting!
+  // 1) Cool dusk steel-blue key from top-left revealing curved steel panels & dark rubber tires
+  const keySpot = new THREE.SpotLight(0x9ec4e8, 76, 26, Math.PI * 0.36, 0.58, 1.2);
+  keySpot.position.set(-5.8, 7.2, 5.2);
   keySpot.target.position.set(0, 0.7, 0);
   keySpot.castShadow = true;
   keySpot.shadow.radius = 2.8;
@@ -3446,71 +3790,175 @@ export function createGarageStage(): GarageStageHandle {
   keySpot.shadow.bias = -0.0005;
   group.add(keySpot, keySpot.target);
 
-  const rimSpot = new THREE.SpotLight(0x74b8ff, 44, 26, Math.PI * 0.32, 0.65, 1.4);
-  rimSpot.position.set(-5.6, 5.2, -4.8);
-  rimSpot.target.position.set(0, 0.8, 0);
+  // 2) Warm amber fire rim grazing right rear haunch, blower & spoiler
+  const rimSpot = new THREE.SpotLight(0xe88636, 52, 24, Math.PI * 0.34, 0.6, 1.3);
+  rimSpot.position.set(6.0, 4.4, -4.6);
+  rimSpot.target.position.set(0, 0.7, 0);
   group.add(rimSpot, rimSpot.target);
 
-  const pitFill = new THREE.HemisphereLight(0x8a6d52, 0x241912, 1.05);
-  group.add(pitFill);
-  const wallWashWarm = new THREE.PointLight(0xd4762c, 32, 26, 1.5);
-  wallWashWarm.position.set(7.5, 4.2, -6.5);
-  group.add(wallWashWarm);
-  const wallWashCool = new THREE.PointLight(0x5288b8, 22, 26, 1.5);
-  wallWashCool.position.set(-7.5, 4.5, -6.0);
-  group.add(wallWashCool);
+  // 3) Subtle dusk steel skylight fill (keeps wheel arches & undercarriage readable without mud!)
+  const moonFill = new THREE.HemisphereLight(0x6d8db0, 0x1c1816, 0.68);
+  group.add(moonFill);
 
-  // Drifting ambient workshop dust motes
-  const moteCount = 140;
-  const motePositions = new Float32Array(moteCount * 3);
-  const moteSpeeds = new Float32Array(moteCount);
+  // Single swaying bare steel work-lamp overhead (subtle warm accent)
+  const lampPivot = new THREE.Group();
+  lampPivot.position.set(0, 8.2, 0);
+  const cord = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.02, 0.02, 2.2, 6)), corrMat);
+  cord.position.y = -1.1;
+  lampPivot.add(cord);
+  const shade = new THREE.Mesh(trackG(new THREE.ConeGeometry(0.38, 0.24, 10, 1, true)), corrMat);
+  shade.position.y = -2.22;
+  lampPivot.add(shade);
+  const bulbMat = trackM(
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.15, 0.8), toneMapped: false }),
+  );
+  const bulb = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.11, 8, 8)), bulbMat);
+  bulb.position.y = -2.3;
+  lampPivot.add(bulb);
+  group.add(lampPivot);
+
+  // Restraint: fewer, finer rising orange embers (NOT snowing orange dots!)
+  const emberCount = 34;
+  const emberPos = new Float32Array(emberCount * 3);
+  const emberSpd = new Float32Array(emberCount);
   const rng = makeRng(0x6a2a6e);
-  for (let i = 0; i < moteCount; i++) {
+  for (let i = 0; i < emberCount; i++) {
+    const nearFire = i < 22;
+    const rad = nearFire ? rng() * 0.65 : rng() * 7.2;
     const a = rng() * Math.PI * 2;
-    const r = rng() * 8.5;
-    motePositions[i * 3] = Math.cos(a) * r;
-    motePositions[i * 3 + 1] = 0.4 + rng() * 5.8;
-    motePositions[i * 3 + 2] = Math.sin(a) * r;
-    moteSpeeds[i] = 0.14 + rng() * 0.28;
+    emberPos[i * 3] = (nearFire ? 4.8 : 0) + Math.cos(a) * rad;
+    emberPos[i * 3 + 1] = nearFire ? 0.85 + rng() * 3.0 : 0.4 + rng() * 4.8;
+    emberPos[i * 3 + 2] = (nearFire ? -4.2 : 0) + Math.sin(a) * rad;
+    emberSpd[i] = 0.42 + rng() * 0.72;
   }
-  const moteGeom = trackG(new THREE.BufferGeometry());
-  moteGeom.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
-  const moteMat = trackM(
+  const emberGeom = trackG(new THREE.BufferGeometry());
+  emberGeom.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  const emberMat = trackM(
     new THREE.PointsMaterial({
-      color: 0xffc684,
-      size: 0.08,
+      color: new THREE.Color(1.4, 0.56, 0.14),
+      map: tex.glowHaloMap,
+      size: 0.12,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.68,
+      toneMapped: false,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const motes = new THREE.Points(moteGeom, moteMat);
-  group.add(motes);
+  const embers = new THREE.Points(emberGeom, emberMat);
+  group.add(embers);
 
-  // Optional subtle enrichment: swap hero Poly Haven oil barrels into pit perimeter
-  void loadOptionalAssetGLB('props/barrel_rusted.glb').then((glb) => {
-    if (!glb) return;
-    glb.scale.setScalar(1.05);
-    glb.position.set(-4.8, 0, -5.6);
-    group.add(glb);
-  });
+  // ELECTRIC BLUE-WHITE WELDING ARC FLASH & BOUNCING ORANGE SPARKS (`triggerWeldSparks()`)!
+  const weldLight = new THREE.PointLight(0x9be2ff, 0, 22, 1.4);
+  weldLight.position.set(1.2, 1.2, 1.4);
+  group.add(weldLight);
+  let weldTimer = 0;
+  const maxWeldSparks = 48;
+  const wPos = new Float32Array(maxWeldSparks * 3);
+  const wVel = new Float32Array(maxWeldSparks * 3);
+  const wLife = new Float32Array(maxWeldSparks);
+  const wGeom = trackG(new THREE.BufferGeometry());
+  wGeom.setAttribute('position', new THREE.BufferAttribute(wPos, 3));
+  const wMat = trackM(
+    new THREE.PointsMaterial({
+      color: new THREE.Color(2.6, 1.75, 0.65),
+      map: tex.glowHaloMap,
+      size: 0.24,
+      transparent: true,
+      opacity: 0.95,
+      toneMapped: false,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const weldSparks = new THREE.Points(wGeom, wMat);
+  group.add(weldSparks);
+
+  const triggerWeldSparks = (intensity = 1.0) => {
+    weldTimer = 0.42;
+    weldLight.intensity = 95 * intensity;
+    const ox = (Math.random() - 0.5) * 1.4;
+    const oz = (Math.random() - 0.5) * 2.2;
+    weldLight.position.set(ox, 1.15, oz);
+    for (let i = 0; i < maxWeldSparks; i++) {
+      wPos[i * 3] = ox;
+      wPos[i * 3 + 1] = 1.1;
+      wPos[i * 3 + 2] = oz;
+      wVel[i * 3] = (Math.random() - 0.5) * 9.5;
+      wVel[i * 3 + 1] = 2.5 + Math.random() * 6.5;
+      wVel[i * 3 + 2] = (Math.random() - 0.5) * 9.5;
+      wLife[i] = 0.35 + Math.random() * 0.45;
+    }
+    wGeom.attributes.position.needsUpdate = true;
+  };
 
   const update = (dt: number, elapsedSec: number) => {
     updateSharedTime(elapsedSec);
-    const arr = moteGeom.attributes.position.array as Float32Array;
-    for (let i = 0; i < moteCount; i++) {
-      arr[i * 3] += Math.sin(elapsedSec * 0.4 + i) * 0.08 * dt;
-      arr[i * 3 + 1] += moteSpeeds[i] * dt * 0.22;
-      if (arr[i * 3 + 1] > 6.4) arr[i * 3 + 1] = 0.4;
+    // Swaying bare overhead tungsten work-lamp
+    lampPivot.rotation.z = Math.sin(elapsedSec * 0.85) * 0.045;
+    lampPivot.rotation.x = Math.cos(elapsedSec * 0.62) * 0.025;
+
+    // Flickering compact oil fire-barrel tongues
+    const flick = 0.86 + 0.14 * Math.sin(elapsedSec * 19) + 0.06 * Math.sin(elapsedSec * 37);
+    fireLight.intensity = 17 * flick;
+    for (let i = 0; i < flameTongues.length; i++) {
+      const ft = flameTongues[i];
+      const w = Math.sin(elapsedSec * ft.speed + ft.phase);
+      const w2 = Math.cos(elapsedSec * (ft.speed * 0.62) + ft.phase * 1.4);
+      ft.sprite.position.set(ft.baseX + w * 0.032, ft.baseY + w2 * 0.05, ft.baseZ + w2 * 0.028);
+      ft.sprite.scale.set(ft.sx * (0.92 + 0.1 * w2), ft.sy * (0.88 + 0.18 * Math.abs(w)), 1);
+      (ft.sprite.material as THREE.SpriteMaterial).rotation = w * 0.14;
     }
-    moteGeom.attributes.position.needsUpdate = true;
-    accentRingMat.emissiveIntensity = 1.9 + 0.45 * Math.sin(elapsedSec * 2.1);
+    fireHalo.scale.setScalar(0.95 + flick * 0.16);
+
+    // Rising subtle round embers
+    const arr = emberGeom.attributes.position.array as Float32Array;
+    for (let i = 0; i < emberCount; i++) {
+      const nearFire = i < 22;
+      arr[i * 3] += Math.sin(elapsedSec * 1.4 + i) * 0.18 * dt;
+      arr[i * 3 + 1] += emberSpd[i] * dt * (nearFire ? 0.82 : 0.24);
+      if (arr[i * 3 + 1] > (nearFire ? 3.9 : 5.0)) {
+        arr[i * 3 + 1] = nearFire ? 0.9 : 0.4;
+        if (nearFire) {
+          arr[i * 3] = 4.8 + (Math.sin(i * 12.9898) * 0.35);
+          arr[i * 3 + 2] = -4.2 + (Math.cos(i * 4.1414) * 0.35);
+        }
+      }
+    }
+    emberGeom.attributes.position.needsUpdate = true;
+
+    // Update electric welding flash & bouncing orange sparks
+    if (weldTimer > 0) {
+      weldTimer = Math.max(0, weldTimer - dt);
+      weldLight.intensity = weldTimer > 0 ? (65 + Math.sin(elapsedSec * 90) * 35) * (weldTimer / 0.42) : 0;
+    } else {
+      weldLight.intensity = 0;
+    }
+    let wDirty = false;
+    const wArr = wGeom.attributes.position.array as Float32Array;
+    for (let i = 0; i < maxWeldSparks; i++) {
+      if (wLife[i] <= 0) {
+        wArr[i * 3 + 1] = -999;
+        continue;
+      }
+      wDirty = true;
+      wLife[i] -= dt;
+      wVel[i * 3 + 1] -= 15 * dt;
+      wArr[i * 3] += wVel[i * 3] * dt;
+      wArr[i * 3 + 1] += wVel[i * 3 + 1] * dt;
+      wArr[i * 3 + 2] += wVel[i * 3 + 2] * dt;
+      if (wArr[i * 3 + 1] < 0.04) {
+        wArr[i * 3 + 1] = 0.04;
+        wVel[i * 3 + 1] = Math.abs(wVel[i * 3 + 1]) * 0.45;
+        wVel[i * 3] *= 0.7;
+        wVel[i * 3 + 2] *= 0.7;
+      }
+    }
+    if (wDirty) wGeom.attributes.position.needsUpdate = true;
   };
 
-  const setAccentColor = (hex: string) => {
-    accentRingMat.color.set(hex);
-    accentRingMat.emissive.set(hex);
+  const setAccentColor = (_hex: string) => {
+    // Night scrapyard uses strictly fire-orange & tungsten — no neon ring!
   };
 
   const dispose = () => {
@@ -3518,5 +3966,5 @@ export function createGarageStage(): GarageStageHandle {
     for (const m of ownedMats) m.dispose();
   };
 
-  return { group, turntable, update, setAccentColor, dispose };
+  return { group, turntable, triggerWeldSparks, update, setAccentColor, dispose };
 }

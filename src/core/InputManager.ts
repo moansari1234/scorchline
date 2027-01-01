@@ -11,10 +11,12 @@ import type { ActiveInputDevice, InputState, TouchControlState } from './types';
 type BufferedAction =
   | 'shuntLeft'
   | 'shuntRight'
+  | 'harpoon'
   | 'cycleCamera'
   | 'resetCar'
   | 'pause'
-  | 'muteToggle';
+  | 'muteToggle'
+  | 'skipIntro';
 
 const GAMEPAD_STICK_DEADZONE = 0.12;
 const GAMEPAD_TRIGGER_DEADZONE = 0.05;
@@ -34,10 +36,12 @@ export class InputManager {
   private readonly bufferExpiresAt: Record<BufferedAction, number> = {
     shuntLeft: 0,
     shuntRight: 0,
+    harpoon: 0,
     cycleCamera: 0,
     resetCar: 0,
     pause: 0,
     muteToggle: 0,
+    skipIntro: 0,
   };
   private readonly prevPadButtons = new Map<number, boolean>();
   private readonly touch: TouchControlState = {
@@ -48,6 +52,7 @@ export class InputManager {
     nitro: false,
     shuntLeft: false,
     shuntRight: false,
+    harpoon: false,
   };
 
   private smoothedSteer = 0;
@@ -63,12 +68,14 @@ export class InputManager {
     nitro: false,
     shuntLeft: false,
     shuntRight: false,
+    harpoon: false,
     horn: false,
     lookBack: false,
     cycleCamera: false,
     resetCar: false,
     pause: false,
     muteToggle: false,
+    skipIntro: false,
     activeDevice: 'keyboard',
   };
 
@@ -86,6 +93,13 @@ export class InputManager {
           break;
         case 'KeyE':
           this.bufferAction('shuntRight', now);
+          break;
+        case 'KeyF':
+          this.bufferAction('harpoon', now);
+          break;
+        case 'Space':
+        case 'Enter':
+          this.bufferAction('skipIntro', now);
           break;
         case 'KeyC':
           this.bufferAction('cycleCamera', now);
@@ -120,10 +134,21 @@ export class InputManager {
     this.touch.nitro = false;
     this.touch.shuntLeft = false;
     this.touch.shuntRight = false;
+    this.touch.harpoon = false;
   };
 
-  private readonly handlePointerDown = (): void => {
+  private readonly handlePointerDown = (e: PointerEvent): void => {
     this.notifyGesture();
+    if (e.button === 2 && e.target instanceof HTMLCanvasElement) {
+      this.activeDevice = 'keyboard';
+      this.bufferAction('harpoon', this.nowMs());
+    }
+  };
+
+  private readonly handleContextMenu = (e: MouseEvent): void => {
+    if (e.target instanceof HTMLCanvasElement) {
+      e.preventDefault();
+    }
   };
 
   constructor(options?: { autoAttach?: boolean; onUserGesture?: () => void }) {
@@ -139,6 +164,7 @@ export class InputManager {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
     window.addEventListener('pointerdown', this.handlePointerDown, { passive: true });
+    window.addEventListener('contextmenu', this.handleContextMenu);
     this.attached = true;
   }
 
@@ -148,6 +174,7 @@ export class InputManager {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
     window.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('contextmenu', this.handleContextMenu);
     this.keys.clear();
     this.attached = false;
   }
@@ -161,6 +188,7 @@ export class InputManager {
     const now = this.nowMs();
     if (partial.shuntLeft && !this.touch.shuntLeft) this.bufferAction('shuntLeft', now);
     if (partial.shuntRight && !this.touch.shuntRight) this.bufferAction('shuntRight', now);
+    if (partial.harpoon && !this.touch.harpoon) this.bufferAction('harpoon', now);
     Object.assign(this.touch, partial);
   }
 
@@ -215,7 +243,7 @@ export class InputManager {
       padThrottle = this.applyTriggerDeadzone(pad.buttons[7]?.value ?? 0);
       padBrake = this.applyTriggerDeadzone(pad.buttons[6]?.value ?? 0);
       padHandbrake = Boolean(pad.buttons[1]?.pressed); // B
-      padNitro = Boolean(pad.buttons[0]?.pressed || pad.buttons[2]?.pressed); // A / X
+      padNitro = Boolean(pad.buttons[0]?.pressed); // A
       padLookBack = Boolean(pad.buttons[11]?.pressed); // RS click
 
       if (
@@ -230,9 +258,11 @@ export class InputManager {
 
       this.edgePadButton(pad, 4, 'shuntLeft', now); // LB
       this.edgePadButton(pad, 5, 'shuntRight', now); // RB
+      this.edgePadButton(pad, 2, 'harpoon', now); // X
       this.edgePadButton(pad, 3, 'cycleCamera', now); // Y
       this.edgePadButton(pad, 8, 'resetCar', now); // View / Select
       this.edgePadButton(pad, 9, 'pause', now); // Menu / Start
+      this.edgePadButton(pad, 0, 'skipIntro', now); // A skip intro
     }
 
     // 3. Merge Keyboard + Gamepad + Touch
@@ -251,10 +281,12 @@ export class InputManager {
     this.state.lookBack = kbLookBack || padLookBack;
     this.state.shuntLeft = this.isBuffered('shuntLeft', now);
     this.state.shuntRight = this.isBuffered('shuntRight', now);
+    this.state.harpoon = this.isBuffered('harpoon', now);
     this.state.cycleCamera = this.isBuffered('cycleCamera', now);
     this.state.resetCar = this.isBuffered('resetCar', now);
     this.state.pause = this.isBuffered('pause', now);
     this.state.muteToggle = this.isBuffered('muteToggle', now);
+    this.state.skipIntro = this.isBuffered('skipIntro', now);
     this.state.activeDevice = this.activeDevice;
 
     return this.state;
@@ -278,16 +310,20 @@ export class InputManager {
   clearBuffers(): void {
     this.bufferExpiresAt.shuntLeft = 0;
     this.bufferExpiresAt.shuntRight = 0;
+    this.bufferExpiresAt.harpoon = 0;
     this.bufferExpiresAt.cycleCamera = 0;
     this.bufferExpiresAt.resetCar = 0;
     this.bufferExpiresAt.pause = 0;
     this.bufferExpiresAt.muteToggle = 0;
+    this.bufferExpiresAt.skipIntro = 0;
     this.state.shuntLeft = false;
     this.state.shuntRight = false;
+    this.state.harpoon = false;
     this.state.cycleCamera = false;
     this.state.resetCar = false;
     this.state.pause = false;
     this.state.muteToggle = false;
+    this.state.skipIntro = false;
   }
 
   /** Safe optional gamepad haptic rumble for impacts/boosts. */

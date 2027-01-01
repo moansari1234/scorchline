@@ -29,18 +29,27 @@ import {
   createAIDriverState,
 } from '../src/ai/AIDriver';
 import {
+  createConvoyState,
+  createHarpoonState,
+  getWheelPullBias,
   resolveVehicleCollisions,
   triggerSideShunt,
   updateDrafting,
+  updateHarpoonSystem,
   updateWreckAndRespawn,
 } from '../src/physics/CombatPhysics';
 import {
+  createLaunchTracker,
   createTrackDynamicState,
   createVehicleState,
+  evaluateLaunchBoost,
+  evaluateLaunchBoostFromTracker,
   getStaticEquilibriumSag,
+  isVehicleEngineCoughing,
   pacejkaMu,
   stepVehicle,
   tickTrackDynamicState,
+  updateLaunchTracker,
 } from '../src/physics/VehiclePhysics';
 import {
   computeGarageStats,
@@ -56,6 +65,7 @@ const IDLE_INPUT: VehicleControlInput = {
   nitro: false,
   shuntLeft: false,
   shuntRight: false,
+  harpoon: false,
   horn: false,
 };
 
@@ -746,5 +756,128 @@ describe('AIDriver — Curvature Braking, Rubber-Banding, Stuck Recovery & Lap S
     expect(avgSpeed).toBeGreaterThan(22);
     expect(maxAbsLat).toBeLessThan(11.5); // stays cleanly on road ribbon!
     expect(state.lapProgress).toBeGreaterThan(track.totalLength * 0.8);
+  });
+});
+
+describe('Soul & Junkyard Overhaul — Launch Boost, Harpoon Rip, Crash Damage & Warlords', () => {
+  it('awards keyboard W (throttle=1.0) launch boost inside final 0.75 s window and analog [0.65,0.95]', () => {
+    expect(evaluateLaunchBoost(1.0, 0.45)).toBe(true);
+    expect(evaluateLaunchBoost(1.0, 0.75)).toBe(true);
+    expect(evaluateLaunchBoost(1.0, 1.4)).toBe(false);
+    expect(evaluateLaunchBoost(0.8, 2.2)).toBe(true);
+    expect(evaluateLaunchBoost(0.3, 0.2)).toBe(false);
+
+    const tracker = createLaunchTracker();
+    updateLaunchTracker(tracker, 0, 1.5);
+    updateLaunchTracker(tracker, 1.0, 0.55); // pressed W 0.55 s before GO!
+    updateLaunchTracker(tracker, 1.0, 0.05); // still holding W at GO!
+    expect(evaluateLaunchBoostFromTracker(tracker, 1.0)).toBe(true);
+  });
+
+  it('auto-locks, latches, builds lateral yank tension, and RIPs rival & Convoy armor parts', () => {
+    const track = makeStraightTrack();
+    const specPlayer = getUpgradedVehicleSpec('interceptor_v8');
+    const specBoss = getUpgradedVehicleSpec('wasteland_behemoth');
+    const player = createVehicleState('player', specPlayer, track, 100, 0, true);
+    const boss = createVehicleState('convoy_boss', specBoss, track, 118, 0, false, true);
+    player.vel.z = -35;
+    boss.vel.z = -35;
+
+    const convoy = createConvoyState('convoy_boss', []);
+    const harpoon = createHarpoonState('player');
+    const events: CombatEvent[] = [];
+
+    // Trigger latch on forward target within 30 m
+    updateHarpoonSystem(
+      harpoon,
+      player,
+      specPlayer,
+      { ...FULL_THROTTLE, harpoon: true },
+      [player, boss],
+      (s) => (s.id === 'player' ? specPlayer : specBoss),
+      FIXED_DT,
+      events,
+      convoy,
+    );
+    expect(harpoon.active).toBe(true);
+    expect(harpoon.targetId).toBe('convoy_boss');
+    expect(harpoon.targetPartId).not.toBeNull();
+    expect(events.some((e) => e.type === 'harpoon_fire')).toBe(true);
+
+    // Hold brake + steer left hard to yank tension -> RIP!
+    let ripped = false;
+    for (let i = 0; i < 120 * 2.5; i++) {
+      updateHarpoonSystem(
+        harpoon,
+        player,
+        specPlayer,
+        { ...IDLE_INPUT, brake: 1, steer: -1 },
+        [player, boss],
+        (s) => (s.id === 'player' ? specPlayer : specBoss),
+        FIXED_DT,
+        events,
+        convoy,
+      );
+      if (events.some((e) => e.type === 'harpoon_rip')) {
+        ripped = true;
+        break;
+      }
+    }
+    expect(ripped).toBe(true);
+    expect(harpoon.active).toBe(false);
+    expect(harpoon.cooldownSec).toBeGreaterThan(4.5);
+    expect(convoy.integrityFrac).toBe(0.75);
+    expect(events.some((e) => e.type === 'convoy_part_rip')).toBe(true);
+    expect(events.some((e) => e.type === 'debris_spawn' && e.debris?.kind === 'convoy_plate')).toBe(true);
+  });
+
+  it('emits road debris and wheel pull on heavy crash, and misfires engine cough below 55% ARMOR', () => {
+    const track = makeStraightTrack({ length: 4000 });
+    const specA = getUpgradedVehicleSpec('twin_axle_muscle');
+    const specB = getUpgradedVehicleSpec('interceptor_v8');
+    const a = createVehicleState('player', specA, track, 100, 0, true);
+    const b = createVehicleState('ai_1', specB, track, 104.2, 0.4, false);
+    a.vel.z = -24;
+    b.vel.z = -6;
+
+    const events: CombatEvent[] = [];
+    resolveVehicleCollisions([a, b], (s) => (s.id === 'player' ? specA : specB), FIXED_DT, events);
+    expect(events.some((e) => e.type === 'debris_spawn')).toBe(true);
+    expect(Math.abs(getWheelPullBias(a)) + Math.abs(getWheelPullBias(b))).toBeGreaterThan(0);
+
+    // Drop player ARMOR below 55% and drive -> triggers engine_cough misfire event!
+    b.hp = Math.round(specB.maxHp * 0.3);
+    b.vel.z = -25;
+    let sawCough = false;
+    let sawFlag = false;
+    for (let i = 0; i < 120 * 4.5; i++) {
+      stepVehicle(b, specB, FULL_THROTTLE, track, FIXED_DT, { events });
+      if (isVehicleEngineCoughing(b)) sawFlag = true;
+      if (events.some((e) => e.type === 'engine_cough' && e.actorId === 'ai_1')) {
+        sawCough = true;
+        break;
+      }
+    }
+    expect(sawCough).toBe(true);
+    expect(sawFlag).toBe(true);
+  });
+
+  it('triggers Warlord dirty_trick events when player closes into ambush range', () => {
+    const track = makeStraightTrack({ length: 4000 });
+    const specBoss = getUpgradedVehicleSpec('twin_axle_muscle');
+    const specPlayer = getUpgradedVehicleSpec('interceptor_v8');
+    const boss = createVehicleState('boss', specBoss, track, 200, 0, false, true);
+    const player = createVehicleState('player', specPlayer, track, 180, 0, true); // 20m behind Boone!
+    const ai = createAIDriverState(7, 0, true);
+    ai.trickCooldownSec = 0;
+
+    const events: CombatEvent[] = [];
+    computeAIControl(boss, specBoss, track, [boss, player], 'medium', player.lapProgress, FIXED_DT, ai, {
+      eventFormat: 'showdown',
+      warlordTrickType: 'salt_blind',
+      events,
+    });
+    expect(events.some((e) => e.type === 'dirty_trick' && e.trickType === 'salt_blind')).toBe(true);
+    expect(ai.trickCooldownSec).toBeGreaterThan(9);
   });
 });

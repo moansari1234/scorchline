@@ -39,6 +39,7 @@ import {
   type SkyWeatherHandle,
 } from './SkyWeather';
 import {
+  addWorldInkOutline,
   applyRoadAtmosphereShader,
   createAtmosphereUniforms,
   createPennantMaterial,
@@ -51,6 +52,17 @@ import {
   type WaterSystemHandle,
 } from './WaterSystem';
 
+export type DebrisKind = 'door' | 'bumper' | 'wheel' | 'convoy_plate';
+
+export interface DebrisSpawnInput {
+  readonly id?: string;
+  readonly kind: DebrisKind;
+  readonly pos: { x: number; y: number; z: number };
+  readonly vel: { x: number; y: number; z: number };
+  readonly colorHex?: number;
+  readonly scale?: number;
+}
+
 export interface BuiltWorldHandle {
   readonly route: RouteDefinition;
   readonly variant: RouteVariant;
@@ -60,6 +72,10 @@ export interface BuiltWorldHandle {
   readonly waterSystem: WaterSystemHandle | null;
   setGraphicsPreset(preset: GraphicsPreset): void;
   setPickupVisible(pickupId: string, visible: boolean): void;
+  setSandstormProgress(progress01: number): void;
+  spawnDebris(ev: DebrisSpawnInput): void;
+  updateDebris(dt: number): void;
+  clearDebris(): void;
   syncAtmosphere(
     sunDir: THREE.Vector3,
     fogColor: number | THREE.Color,
@@ -186,31 +202,67 @@ function makeFallbackTexture(
 ): THREE.CanvasTexture {
   const rng = mulberry32(seed);
   if (kind === 'marking') {
+    // Broken, sun-bleached, tar-patched, SAND-DRIFTED wasteland road (ZERO yellow highway dashes or F1 kerbs!)
     const { canvas, ctx } = makeCanvas(256, 256);
     ctx.clearRect(0, 0, 256, 256);
-    // Faint tire wear ruts
-    ctx.fillStyle = 'rgba(12, 9, 7, 0.24)';
-    ctx.fillRect(54, 0, 32, 256);
-    ctx.fillRect(170, 0, 32, 256);
-    // Outer worn shoulder stripe
-    ctx.fillStyle = 'rgba(232, 212, 172, 0.55)';
-    ctx.fillRect(10, 0, 7, 256);
-    ctx.fillRect(239, 0, 7, 256);
-    // Red/white faded rumble edge ticks
-    for (let y = 0; y < 256; y += 32) {
-      ctx.fillStyle = y % 64 === 0 ? 'rgba(176, 54, 30, 0.52)' : 'rgba(225, 205, 170, 0.35)';
-      ctx.fillRect(2, y, 8, 22);
-      ctx.fillRect(246, y, 8, 22);
+    const edgeR = (colorHex >> 16) & 255;
+    const edgeG = (colorHex >> 8) & 255;
+    const edgeB = colorHex & 255;
+
+    // Dark oil-stained wheel tracks weaving down the broken road
+    ctx.fillStyle = 'rgba(10, 8, 7, 0.36)';
+    for (let y = 0; y < 256; y += 8) {
+      const wobble = Math.sin(y * 0.049) * 5;
+      ctx.fillRect(52 + wobble, y, 28, 9);
+      ctx.fillRect(174 - wobble, y, 28, 9);
     }
-    // Faded dashed amber centerline
-    ctx.fillStyle = 'rgba(235, 168, 56, 0.68)';
-    for (let y = 14; y < 256; y += 84) {
-      ctx.fillRect(123, y, 10, 44);
+    // Mismatched dark soot-tar repair slabs & potholes
+    for (let p = 0; p < 12; p++) {
+      ctx.fillStyle = `rgba(12, 9, 8, ${(0.28 + rng() * 0.3).toFixed(2)})`;
+      const px = 38 + rng() * 145;
+      const py = rng() * 230;
+      ctx.fillRect(px, py, 16 + rng() * 38, 10 + rng() * 26);
     }
-    // Subtle weathering speckle
-    for (let i = 0; i < 650; i++) {
-      ctx.fillStyle = `rgba(40,30,22,${(rng() * 0.25).toFixed(2)})`;
-      ctx.fillRect(rng() * 256, rng() * 256, 3 + rng() * 6, 2 + rng() * 4);
+    // Deep jagged asphalt fissures
+    ctx.strokeStyle = 'rgba(8, 6, 5, 0.72)';
+    for (let c = 0; c < 18; c++) {
+      ctx.lineWidth = 1.2 + rng() * 2.2;
+      ctx.beginPath();
+      let cx = 18 + rng() * 220;
+      let cy = rng() * 256;
+      ctx.moveTo(cx, cy);
+      for (let st = 0; st < 7; st++) {
+        cx += (rng() - 0.5) * 34;
+        cy += (rng() - 0.5) * 28;
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+    // Ultra-faint ghostly dead bone stripe scraps (barely visible!)
+    ctx.fillStyle = 'rgba(210, 198, 174, 0.14)';
+    for (let y = 0; y < 256; y += 64) {
+      if (rng() > 0.45) ctx.fillRect(125, y + rng() * 14, 5, 10 + rng() * 18);
+    }
+    // Irregular encroaching desert sand / mud / dust tongues sweeping gently across edges
+    for (const side of [0, 1]) {
+      for (let y = 0; y < 256; y += 4) {
+        const reach = 12 + Math.pow(Math.sin(y * 0.049 + side * 2.4) * 0.5 + 0.5, 1.8) * 34 + rng() * 12;
+        const grad = side === 0
+          ? ctx.createLinearGradient(0, y, reach, y)
+          : ctx.createLinearGradient(256, y, 256 - reach, y);
+        grad.addColorStop(0, `rgba(${edgeR},${edgeG},${edgeB},0.78)`);
+        grad.addColorStop(0.55, `rgba(${edgeR},${edgeG},${edgeB},0.34)`);
+        grad.addColorStop(1, `rgba(${edgeR},${edgeG},${edgeB},0.0)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(side === 0 ? 0 : 256 - reach, y, reach, 5);
+      }
+    }
+    // Grit scatter blowing right across the middle
+    for (let i = 0; i < 950; i++) {
+      ctx.fillStyle = rng() > 0.35
+        ? `rgba(${edgeR},${edgeG},${edgeB},${(rng() * 0.32).toFixed(2)})`
+        : `rgba(14,10,8,${(rng() * 0.32).toFixed(2)})`;
+      ctx.fillRect(rng() * 256, rng() * 256, 2 + rng() * 6, 1 + rng() * 4);
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -456,6 +508,7 @@ function nearestRoadInfo(
 
 function buildRoadRibbonBySurface(
   spline: TrackSpline,
+  route: RouteDefinition,
   group: THREE.Group,
   loader: THREE.TextureLoader,
   sharedAtmo: AtmosphereUniformState,
@@ -533,23 +586,21 @@ function buildRoadRibbonBySurface(
     ownedTextures.push(fallback);
 
     const roadTint =
-      surface === 'asphalt'
-        ? 0x565250
-        : surface === 'cracked_asphalt'
-          ? 0x615953
-          : surface === 'concrete'
-            ? 0x8f887d
-            : surface === 'stone_cobble'
-              ? 0x997c62
-              : surface === 'red_dirt'
-                ? 0xa4542e
-                : surface === 'red_mud'
-                  ? 0x874026
-                  : surface === 'salt_flat'
-                    ? 0xd6cdbc
-                    : surface === 'sand'
-                      ? 0xc2996a
-                      : 0x66615d;
+      surface === 'asphalt' || surface === 'cracked_asphalt'
+        ? 0x3a3840
+        : surface === 'concrete'
+          ? 0x6f727d
+          : surface === 'stone_cobble'
+            ? 0x996e4c
+            : surface === 'red_dirt'
+              ? 0xb85830
+              : surface === 'red_mud'
+                ? 0x8f4128
+                : surface === 'salt_flat'
+                  ? 0xe8dcc4
+                  : surface === 'sand'
+                    ? 0xd69656
+                    : 0x4b4c57;
 
     const mat = new THREE.MeshStandardMaterial({
       map: fallback,
@@ -579,7 +630,7 @@ function buildRoadRibbonBySurface(
         if (set.normalMap) {
           set.normalMap.anisotropy = anisotropy;
           mat.normalMap = set.normalMap;
-          mat.normalScale.set(1.15, 1.15);
+          mat.normalScale.set(1.38, 1.38);
         }
         if (set.roughnessMap) {
           set.roughnessMap.anisotropy = anisotropy;
@@ -631,13 +682,14 @@ function buildRoadRibbonBySurface(
   markGeo.setIndex(markIdx);
   ownedGeometries.push(markGeo);
 
-  const markTex = makeFallbackTexture('marking', 0xebd3a2, 4242);
+  const markTex = makeFallbackTexture('marking', route.terrainPalette.accent, 4242);
+  markTex.anisotropy = anisotropy;
   ownedTextures.push(markTex);
   const markMat = new THREE.MeshStandardMaterial({
     map: markTex,
     transparent: true,
     opacity: 0.72,
-    roughness: 0.9,
+    roughness: 0.96,
     metalness: 0.02,
     depthWrite: false,
     polygonOffset: true,
@@ -658,6 +710,8 @@ function buildShoulderVergeAndRails(
   loader: THREE.TextureLoader,
   sharedAtmo: AtmosphereUniformState,
   anisotropy: number,
+  seed: number,
+  flames: AnimatedFlame[],
   ownedTextures: THREE.Texture[],
   ownedMaterials: THREE.Material[],
   ownedGeometries: THREE.BufferGeometry[],
@@ -805,13 +859,18 @@ function buildShoulderVergeAndRails(
           rUv.push(k * 0.35, v);
         }
         if (i < segCount) {
-          const b = baseV + i * 4;
-          const n = b + 4;
-          for (let f = 0; f < 3; f++) {
-            if (side > 0) {
-              rIdx.push(b + f, n + f, b + f + 1, b + f + 1, n + f, n + f + 1);
-            } else {
-              rIdx.push(b + f, b + f + 1, n + f, b + f + 1, n + f + 1, n + f);
+          // Break guardrail ribbon deterministically with missing rusted sections (~18% gaps)!
+          const sectionHash = Math.sin((i * 12.9898 + (side + 2) * 78.233 + seed * 0.01)) * 43758.5453;
+          const keep = (sectionHash - Math.floor(sectionHash)) > (route.guardrailStyle === 'steel' ? 0.2 : 0.1);
+          if (keep) {
+            const b = baseV + i * 4;
+            const n = b + 4;
+            for (let f = 0; f < 3; f++) {
+              if (side > 0) {
+                rIdx.push(b + f, n + f, b + f + 1, b + f + 1, n + f, n + f + 1);
+              } else {
+                rIdx.push(b + f, b + f + 1, n + f, b + f + 1, n + f + 1, n + f);
+              }
             }
           }
         }
@@ -834,7 +893,8 @@ function buildShoulderVergeAndRails(
     ownedMaterials.push(railMat);
     const railMesh = new THREE.Mesh(rGeo, railMat);
     railMesh.name = 'Guardrails';
-    railMesh.castShadow = true;
+    // Disable rail shadow casting — eliminates coarse pixelated square blocks on left asphalt!
+    railMesh.castShadow = false;
     railMesh.receiveShadow = true;
     group.add(railMesh);
 
@@ -880,6 +940,7 @@ function buildShoulderVergeAndRails(
   posts.name = 'GuardrailPosts';
   posts.castShadow = false;
   const dummy = new THREE.Object3D();
+  const postRng = mulberry32(seed + 313);
   let pi = 0;
   for (let i = 0; i < postCountPerSide; i++) {
     const smp = spline.sampleAtS(i * postSpacing);
@@ -895,12 +956,66 @@ function buildShoulderVergeAndRails(
         dummy.position.y + smp.tangent.y,
         dummy.position.z + smp.tangent.z,
       );
+      // Bent / leaning rusted wasteland guardrail posts
+      if (route.guardrailStyle !== 'open_posts' && postRng() > 0.65) {
+        dummy.rotateZ((postRng() - 0.5) * 0.36);
+        dummy.rotateX((postRng() - 0.5) * 0.22);
+      }
       dummy.updateMatrix();
       posts.setMatrixAt(pi++, dummy.matrix);
     }
   }
   posts.instanceMatrix.needsUpdate = true;
   group.add(posts);
+
+  // Burning orange barrel flares marking sharp curves & storm guidance (#5)
+  const flarePositions: { x: number; y: number; z: number; phase: number }[] = [];
+  const flareStep = 140;
+  for (let s = 80; s < spline.totalLength; s += flareStep) {
+    const smp = spline.sampleAtS(s);
+    const isTurn = smp.radiusXZ < 175;
+    if (!isTurn && s % 280 > 135) continue;
+    const outerSide = smp.curvatureXZ >= 0 ? -1 : 1;
+    const d = outerSide * (smp.widthM * 0.5 + shoulderW - 0.6);
+    flarePositions.push({
+      x: smp.pos.x + smp.right.x * d,
+      y: smp.pos.y + smp.right.y * d,
+      z: smp.pos.z + smp.right.z * d,
+      phase: s * 0.07,
+    });
+  }
+  if (flarePositions.length > 0) {
+    const flDrumGeo = new THREE.CylinderGeometry(0.42, 0.46, 1.12, 8);
+    const flDrumMat = new THREE.MeshStandardMaterial({ color: 0x2b1810, roughness: 0.85, metalness: 0.4 });
+    const flFlameGeo = new THREE.ConeGeometry(0.46, 1.85, 7);
+    const flFlameMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.4, 0.92, 0.14), // HDR bloom cuts straight through sandstorm!
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.94,
+    });
+    ownedGeometries.push(flDrumGeo, flFlameGeo);
+    ownedMaterials.push(flDrumMat, flFlameMat);
+
+    const drumInst = new THREE.InstancedMesh(flDrumGeo, flDrumMat, flarePositions.length);
+    drumInst.name = 'RoadsideFlareBarrels';
+    drumInst.castShadow = false;
+    for (let i = 0; i < flarePositions.length; i++) {
+      const fp = flarePositions[i];
+      dummy.position.set(fp.x, fp.y + 0.52, fp.z);
+      dummy.rotation.set(0, fp.phase, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      drumInst.setMatrixAt(i, dummy.matrix);
+
+      const flame = new THREE.Mesh(flFlameGeo, flFlameMat);
+      flame.position.set(fp.x, fp.y + 1.85, fp.z);
+      group.add(flame);
+      flames.push({ mesh: flame, baseScaleY: 1.0, phase: fp.phase });
+    }
+    drumInst.instanceMatrix.needsUpdate = true;
+    group.add(drumInst);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1152,6 +1267,7 @@ function buildLandmarkMesh(
     m.position.set(x, y, z);
     m.castShadow = true;
     m.receiveShadow = true;
+    addWorldInkOutline(m, 1.03, 0x140f12, ownedMaterials);
     g.add(m);
     return m;
   };
@@ -1162,6 +1278,7 @@ function buildLandmarkMesh(
     m.position.set(x, y, z);
     m.castShadow = true;
     m.receiveShadow = true;
+    addWorldInkOutline(m, 1.03, 0x140f12, ownedMaterials);
     g.add(m);
     return m;
   };
@@ -1476,6 +1593,7 @@ function buildStartFinishGantry(
   const pL = new THREE.Mesh(pillarGeo, rustMat);
   pL.position.set(-span * 0.5, 5.25, 0);
   pL.castShadow = true;
+  addWorldInkOutline(pL, 1.05, 0x140f12, ownedMaterials);
   const pR = pL.clone();
   pR.position.x = span * 0.5;
   g.add(pL, pR);
@@ -1485,6 +1603,7 @@ function buildStartFinishGantry(
   const beam = new THREE.Mesh(beamGeo, darkSteelMat);
   beam.position.set(0, 9.8, 0);
   beam.castShadow = true;
+  addWorldInkOutline(beam, 1.03, 0x140f12, ownedMaterials);
   g.add(beam);
 
   const bannerTex = makeFallbackTexture('checker', 0xffffff, 9001);
@@ -1810,10 +1929,11 @@ function buildInstancedScatter(
   const rockCount = route.biome === 'salt_flat' ? 60 : 180;
   const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
   ownedGeometries.push(rockGeo);
+  // Vibrant terracotta boulders framing the canyon sides
   const rockMat = new THREE.MeshStandardMaterial({
-    color: route.terrainPalette.cliff,
+    color: route.region === 'Europe' ? 0x616e85 : 0xc95d32,
     roughness: 0.96,
-    metalness: 0.02,
+    metalness: 0.0,
   });
   applyRoadAtmosphereShader(rockMat, sharedAtmo, 'prop');
   ownedMaterials.push(rockMat);
@@ -1832,7 +1952,7 @@ function buildInstancedScatter(
     const sc = 0.8 + rng() * (route.biome === 'salt_flat' ? 2.4 : 4.8);
     dummy.position.set(
       smp.pos.x + smp.right.x * side * dist,
-      smp.pos.y - 0.6 + sc * 0.35,
+      smp.pos.y - 1.2 + sc * 0.25,
       smp.pos.z + smp.right.z * side * dist,
     );
     dummy.rotation.set(rng() * Math.PI, rng() * Math.PI, rng() * Math.PI);
@@ -2005,21 +2125,23 @@ export function buildWorld(
     (route.region === 'Europe' || route.region === 'India' || route.biome === 'texas_gulf');
   const sharedAtmo = createAtmosphereUniforms(
     new THREE.Vector3(lighting.sunDir[0], lighting.sunDir[1], lighting.sunDir[2]),
-    lighting.sunColor,
-    lighting.fogColor,
-    lighting.fogDensity,
+    0xfff2b8,
+    variant === 'storm' ? 0xb88664 : 0xeab06e,
+    variant === 'storm' ? 0.0018 : 0.0012,
     spline.getBounds().minY,
     isStormWet ? 0.85 : 0.0,
   );
 
-  // Shared Landmark & Gantry PBR Materials (upgrade seamlessly to CC0 1K PBR + Volumetric Fog!)
-  const rustMat = new THREE.MeshStandardMaterial({ color: 0x7c482c, roughness: 0.78, metalness: 0.58 });
-  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x2e2c2b, roughness: 0.42, metalness: 0.84 });
-  const concreteMat = new THREE.MeshStandardMaterial({ color: 0x878177, roughness: 0.9, metalness: 0.04 });
+  // Shared Landmark & Gantry stylized terracotta/rust/steel materials
+  const isDesert =
+    route.region === 'USA' || route.region === 'India';
+  const rustMat = new THREE.MeshStandardMaterial({ color: 0xa84726, roughness: 0.85, metalness: 0.12 });
+  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x353540, roughness: 0.72, metalness: 0.18 });
+  const concreteMat = new THREE.MeshStandardMaterial({ color: 0x8f94a1, roughness: 0.92, metalness: 0.0 });
   const sandstoneMat = new THREE.MeshStandardMaterial({
-    color: route.region === 'India' ? 0xc27a48 : 0x9c4c2c,
-    roughness: 0.92,
-    metalness: 0.02,
+    color: route.region === 'India' ? 0xd96e3b : isDesert ? 0xc95d32 : 0x7c8fa3,
+    roughness: 0.96,
+    metalness: 0.0,
   });
   applyRoadAtmosphereShader(rustMat, sharedAtmo, 'prop');
   applyRoadAtmosphereShader(darkSteelMat, sharedAtmo, 'prop');
@@ -2056,9 +2178,10 @@ export function buildWorld(
   attachSharedPbr(concreteMat, 'concrete_worn');
   attachSharedPbr(sandstoneMat, route.region === 'India' ? 'sandstone_ruins' : 'canyon_rock');
 
-  // 1. Road Ribbon + Markings + Shoulders + Guardrails
+  // 1. Road Ribbon + Broken Markings + Shoulders + Broken Guardrails & Flare Barrels
   buildRoadRibbonBySurface(
     spline,
+    route,
     root,
     texLoader,
     sharedAtmo,
@@ -2068,7 +2191,7 @@ export function buildWorld(
     ownedGeometries,
     isDisposed,
   );
-  buildShoulderVergeAndRails(spline, route, root, texLoader, sharedAtmo, initialAniso, ownedTextures, ownedMaterials, ownedGeometries, isDisposed);
+  buildShoulderVergeAndRails(spline, route, root, texLoader, sharedAtmo, initialAniso, seed, flames, ownedTextures, ownedMaterials, ownedGeometries, isDisposed);
 
   // 2. Water Basins (Planar Mirror Reflections #7 + Dual-Layer Caustics #8!)
   const waterSystem = createWaterSystem(
@@ -2167,6 +2290,151 @@ export function buildWorld(
   const pickupMap = new Map<string, AnimatedPickup>();
   for (const p of pickups) pickupMap.set(p.id, p);
 
+  // 5. Persistent Detached Road Debris Pool (48 slots — stays on road for next lap! #3)
+  const MAX_DEBRIS = 48;
+  const debrisGroup = new THREE.Group();
+  debrisGroup.name = 'PersistentRoadDebris';
+  root.add(debrisGroup);
+  const debDoorGeo = new THREE.BoxGeometry(1.15, 0.72, 0.14);
+  const debBumperGeo = new THREE.BoxGeometry(1.85, 0.32, 0.36);
+  const debWheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.32, 10);
+  debWheelGeo.rotateZ(Math.PI * 0.5);
+  const debPlateGeo = new THREE.BoxGeometry(1.65, 0.92, 0.22);
+  ownedGeometries.push(debDoorGeo, debBumperGeo, debWheelGeo, debPlateGeo);
+
+  interface DebrisSlot {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    active: boolean;
+    settled: boolean;
+    vx: number;
+    vy: number;
+    vz: number;
+    avx: number;
+    avy: number;
+    avz: number;
+    radius: number;
+    hintS: number;
+  }
+  const debrisSlots: DebrisSlot[] = [];
+  for (let i = 0; i < MAX_DEBRIS; i++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x5c3420,
+      roughness: 0.88,
+      metalness: 0.38,
+    });
+    ownedMaterials.push(mat);
+    const mesh = new THREE.Mesh(debPlateGeo, mat);
+    mesh.visible = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    debrisGroup.add(mesh);
+    debrisSlots.push({
+      mesh,
+      mat,
+      active: false,
+      settled: false,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      avx: 0,
+      avy: 0,
+      avz: 0,
+      radius: 0.35,
+      hintS: 0,
+    });
+  }
+  let debrisCursor = 0;
+  const debrisRng = mulberry32(seed + 9091);
+
+  const spawnDebris = (ev: DebrisSpawnInput): void => {
+    const slot = debrisSlots[debrisCursor];
+    debrisCursor = (debrisCursor + 1) % MAX_DEBRIS;
+    slot.mesh.geometry =
+      ev.kind === 'door'
+        ? debDoorGeo
+        : ev.kind === 'bumper'
+          ? debBumperGeo
+          : ev.kind === 'wheel'
+            ? debWheelGeo
+            : debPlateGeo;
+    slot.mat.color.setHex(ev.colorHex ?? (ev.kind === 'wheel' ? 0x1a1715 : 0x6e3a20));
+    const sc = ev.scale ?? 1.0;
+    slot.mesh.scale.setScalar(sc);
+    slot.mesh.position.set(ev.pos.x, ev.pos.y, ev.pos.z);
+    slot.mesh.rotation.set(debrisRng() * Math.PI, debrisRng() * Math.PI, debrisRng() * Math.PI);
+    slot.mesh.visible = true;
+    slot.active = true;
+    slot.settled = false;
+    slot.vx = ev.vel.x;
+    slot.vy = Math.max(ev.vel.y, 4.2);
+    slot.vz = ev.vel.z;
+    slot.avx = (debrisRng() - 0.5) * 9.5;
+    slot.avy = (debrisRng() - 0.5) * 9.5;
+    slot.avz = (debrisRng() - 0.5) * 9.5;
+    slot.radius = (ev.kind === 'wheel' ? 0.42 : 0.24) * sc;
+    slot.hintS = spline.projectPointToTrack(ev.pos).s;
+  };
+
+  const updateDebris = (dt: number): void => {
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      const slot = debrisSlots[i];
+      if (!slot.active || slot.settled) continue;
+      slot.vy -= 9.81 * dt;
+      slot.vx *= 1 - 0.35 * dt;
+      slot.vz *= 1 - 0.35 * dt;
+      slot.mesh.position.x += slot.vx * dt;
+      slot.mesh.position.y += slot.vy * dt;
+      slot.mesh.position.z += slot.vz * dt;
+      slot.mesh.rotation.x += slot.avx * dt;
+      slot.mesh.rotation.y += slot.avy * dt;
+      slot.mesh.rotation.z += slot.avz * dt;
+
+      const surf = spline.getTrackSurfaceAt(slot.mesh.position, slot.hintS);
+      slot.hintS = surf.sample.s;
+      const floorY = surf.height + slot.radius;
+      if (slot.mesh.position.y <= floorY) {
+        slot.mesh.position.y = floorY;
+        if (Math.abs(slot.vy) > 1.8) {
+          slot.vy = Math.abs(slot.vy) * 0.34;
+          slot.vx *= 0.62;
+          slot.vz *= 0.62;
+          slot.avx *= 0.55;
+          slot.avy *= 0.55;
+          slot.avz *= 0.55;
+        } else {
+          slot.vy = 0;
+          slot.vx = 0;
+          slot.vz = 0;
+          slot.settled = true; // rests crooked on the asphalt for next lap!
+        }
+      }
+    }
+  };
+
+  const clearDebris = (): void => {
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      debrisSlots[i].active = false;
+      debrisSlots[i].settled = false;
+      debrisSlots[i].mesh.visible = false;
+    }
+    debrisCursor = 0;
+  };
+
+  const baseFogColor = new THREE.Color(lighting.fogColor);
+  const baseSunColor = new THREE.Color(lighting.sunColor);
+  const stormFogColor = new THREE.Color(0x592b11);
+  const stormSunColor = new THREE.Color(0xd96828);
+
+  const setSandstormProgress = (progress01: number): void => {
+    const p = clamp(progress01, 0, 1);
+    skyWeather.setSandstormProgress(p);
+    sharedAtmo.uFogColor.value.copy(baseFogColor).lerp(stormFogColor, p);
+    sharedAtmo.uSunColor.value.copy(baseSunColor).lerp(stormSunColor, p * 0.85);
+    const stormDens = Math.max(lighting.fogDensity * 5.8, 0.025);
+    sharedAtmo.uFogDensity.value = lighting.fogDensity + (stormDens - lighting.fogDensity) * p * p;
+  };
+
   let elapsed = 0;
 
   const update = (dt: number, cameraPos: THREE.Vector3, shadowTargetPos?: THREE.Vector3): void => {
@@ -2175,6 +2443,7 @@ export function buildWorld(
     sharedAtmo.uTime.value = elapsed;
     waterSystem?.update(elapsed);
     skyWeather.update(dt, cameraPos, shadowTargetPos);
+    updateDebris(dt);
 
     // Animate scrolling boost/ramp chevron strips
     for (let i = 0; i < scrollingTextures.length; i++) {
@@ -2281,6 +2550,10 @@ export function buildWorld(
     waterSystem,
     setGraphicsPreset,
     setPickupVisible,
+    setSandstormProgress,
+    spawnDebris,
+    updateDebris,
+    clearDebris,
     syncAtmosphere,
     update,
     enableOptionalHdri,

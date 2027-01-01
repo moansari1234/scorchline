@@ -62,7 +62,13 @@ import type {
   VehicleRuntimeState,
 } from '../core/types';
 import { getUpgradedVehicleSpec } from '../vehicles/vehicleSpecs';
-import { triggerSideShunt } from './CombatPhysics';
+import {
+  clearWheelPull,
+  dampWheelPull,
+  getWheelPullBias,
+  recordWheelPull,
+  triggerSideShunt,
+} from './CombatPhysics';
 
 const TAU = Math.PI * 2;
 const WHEEL_FL = 0;
@@ -189,6 +195,9 @@ interface VehicleInternal {
   hazardCooldowns: Map<string, number>;
   lastAirborneSpeedY: number;
   reverseHoldTimer: number;
+  coughTimer: number;
+  coughActiveTimer: number;
+  coughSeq: number;
 }
 
 const _internals = new WeakMap<VehicleRuntimeState, VehicleInternal>();
@@ -231,6 +240,9 @@ function getInternal(state: VehicleRuntimeState): VehicleInternal {
       hazardCooldowns: new Map<string, number>(),
       lastAirborneSpeedY: 0,
       reverseHoldTimer: 0,
+      coughTimer: 2.2,
+      coughActiveTimer: 0,
+      coughSeq: 0,
     };
     _internals.set(state, inner);
   }
@@ -511,6 +523,68 @@ export function resetVehicleToTrack(
   inner.driftSpeedCount = 0;
   inner.driftBrokenByWall = false;
   inner.lastS = state.projection.s;
+  inner.coughTimer = 2.2;
+  inner.coughActiveTimer = 0;
+  clearWheelPull(state);
+}
+
+export interface LaunchBoostTracker {
+  throttleWasHigh: boolean;
+  pressedAtTimeToGoSec: number | null;
+}
+
+export function createLaunchTracker(): LaunchBoostTracker {
+  return { throttleWasHigh: false, pressedAtTimeToGoSec: null };
+}
+
+/**
+ * Track when the player engages throttle (>= 0.65) during countdown.
+ * Call every frame while in COUNTDOWN before GO!
+ */
+export function updateLaunchTracker(
+  tracker: LaunchBoostTracker,
+  throttle: number,
+  timeToGoSec: number,
+): void {
+  const high = throttle >= 0.65;
+  if (high && !tracker.throttleWasHigh) {
+    tracker.pressedAtTimeToGoSec = Math.max(0, timeToGoSec);
+  } else if (!high) {
+    tracker.pressedAtTimeToGoSec = null;
+  }
+  tracker.throttleWasHigh = high;
+}
+
+/**
+ * Evaluate whether launch boost triggers on GO!
+ * Fixes keyboard W (throttle = 1.0): succeeds if pressed within the final 0.75 s
+ * before GO! OR if holding analog mid-band [0.65, 0.95] at GO!
+ */
+export function evaluateLaunchBoost(
+  throttle: number,
+  pressedAtTimeToGoSec: number | null,
+  windowSec = 0.75,
+): boolean {
+  if (!Number.isFinite(throttle) || throttle < 0.65) return false;
+  if (throttle <= 0.95) return true;
+  return (
+    pressedAtTimeToGoSec !== null &&
+    pressedAtTimeToGoSec >= 0 &&
+    pressedAtTimeToGoSec <= windowSec
+  );
+}
+
+export function evaluateLaunchBoostFromTracker(
+  tracker: LaunchBoostTracker,
+  throttle: number,
+  windowSec = 0.75,
+): boolean {
+  return evaluateLaunchBoost(throttle, tracker.pressedAtTimeToGoSec, windowSec);
+}
+
+/** Returns true while vehicle engine is actively misfiring/coughing from low ARMOR. */
+export function isVehicleEngineCoughing(state: VehicleRuntimeState): boolean {
+  return getInternal(state).coughActiveTimer > 0;
 }
 
 /** Apply countdown Launch Boost surge when player hits throttle window on GO! */
@@ -520,9 +594,9 @@ export function applyLaunchBoost(
   events?: CombatEvent[],
 ): void {
   const inner = getInternal(state);
-  inner.surgeTimer = 0.85;
-  inner.surgeMult = 0.25;
-  state.nitroFuel = Math.min(state.nitroMax, state.nitroFuel + 12 * spec.nitroChargeMult);
+  inner.surgeTimer = 1.0;
+  inner.surgeMult = 0.35;
+  state.nitroFuel = Math.min(state.nitroMax, state.nitroFuel + 15 * spec.nitroChargeMult);
   if (events) {
     events.push({
       type: 'launch_boost',
@@ -613,9 +687,14 @@ export function stepVehicle(
   }
 
   // -------------------------------------------------------------------------
-  // 1. Steering: Speed-sensitive falloff + counter-steer assist + Ackermann
+  // 1. Steering: Speed-sensitive falloff + counter-steer assist + damaged pull + Ackermann
   // -------------------------------------------------------------------------
-  const steerCmd = clamp(input.steer, -1, 1);
+  const hpRatio = state.hp / Math.max(state.maxHp, 1);
+  const wheelPull =
+    hpRatio < 0.65
+      ? getWheelPullBias(state) * clamp(speedHoriz / 25, 0, 1) * 0.16
+      : 0;
+  const steerCmd = clamp(input.steer + wheelPull, -1, 1);
   const maxSteerRad =
     STEER_MAX_RAD / (1 + Math.pow(speedHoriz / STEER_FALLOFF_SPEED, 1.35));
   const chassisSlip = Math.atan2(vLat, Math.max(Math.abs(vLong), 4.0));
@@ -903,6 +982,29 @@ export function stepVehicle(
     }
   }
 
+  // Engine cough misfires when ARMOR < 55% (brief 0.15s torque sputter every 2-4s)
+  if (inner.coughActiveTimer > 0) {
+    inner.coughActiveTimer = Math.max(0, inner.coughActiveTimer - dt);
+  }
+  if (hpRatio < 0.55 && groundedCount > 0 && throttleCmd > 0.15 && speedHoriz > 6) {
+    inner.coughTimer -= dt;
+    if (inner.coughTimer <= 0) {
+      inner.coughActiveTimer = 0.15;
+      inner.coughSeq += 1;
+      const severity = clamp01((0.55 - hpRatio) / 0.45);
+      // Deterministic interval in [1.9, 3.9] s shrinking as damage worsens
+      const jitter = 0.5 + 0.5 * Math.sin(inner.coughSeq * 2.17 + state.projection.s * 0.05);
+      inner.coughTimer = lerp(3.9, 1.9, severity * 0.65 + jitter * 0.35);
+      events?.push({
+        type: 'engine_cough',
+        actorId: state.id,
+        pos: { x: state.pos.x, y: state.pos.y, z: state.pos.z },
+        intensity: clamp(0.45 + 0.55 * severity, 0.4, 1.0),
+      });
+    }
+  }
+  const coughMult = inner.coughActiveTimer > 0 ? 0.35 : 1.0;
+
   // Torque curve & peak torque (calibrated so rated powerKw delivers at upper mid-range
   // matching MATH_BIBLE.md §4.4 0-100 km/h & drag/governor acceleration curves)
   const rpmPeakPower = 0.72 * spec.redlineRpm;
@@ -921,7 +1023,7 @@ export function stepVehicle(
 
   let engineForce = 0;
   if (state.gear === -1) {
-    const revT = peakTorqueNm * engineTorqueCurve(uRpm) * 0.65 * brakeCmd * govFade;
+    const revT = peakTorqueNm * engineTorqueCurve(uRpm) * 0.65 * brakeCmd * govFade * coughMult;
     engineForce = -(revT * totalRatio * DRIVETRAIN_EFF) / rw;
   } else if (throttleCmd > 0.02) {
     const tEng =
@@ -930,6 +1032,7 @@ export function stepVehicle(
       (1 + spec.turboBoostMult * state.turboSpool) *
       throttleCmd *
       clutchMult *
+      coughMult *
       govFade *
       paceMult;
     engineForce = (tEng * totalRatio * DRIVETRAIN_EFF) / rw;
@@ -1314,7 +1417,10 @@ export function stepVehicle(
           spec.wallDamageMult;
         state.hp = Math.max(0, state.hp - wallDmg);
         inner.sectorDamage += wallDmg;
-        if (wallDmg > 4) inner.driftBrokenByWall = true;
+        if (wallDmg > 4) {
+          inner.driftBrokenByWall = true;
+          recordWheelPull(state, signD > 0 ? 1 : -1, clamp01(wallDmg / 28));
+        }
         if (state.hp <= 0) {
           state.wreckTimer = COMBAT_PARAMS.wreckDelaySec;
           events?.push({
@@ -1442,12 +1548,13 @@ export function stepVehicle(
         state.hp = Math.min(state.maxHp, state.hp + state.maxHp * 0.35);
         state.nitroHeat = Math.max(0, state.nitroHeat - 0.4);
         state.nitroOverheated = false;
+        dampWheelPull(state, 0.4);
         events?.push({
           type: 'pickup_repair',
           actorId: state.id,
           pos: { x: state.pos.x, y: state.pos.y, z: state.pos.z },
           intensity: 0.8,
-          label: '+35% HULL',
+          label: '+35% ARMOR',
         });
       } else if (pk.type === 'nitro') {
         state.nitroFuel = Math.min(

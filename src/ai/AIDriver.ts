@@ -23,7 +23,9 @@ import {
   vec3Set,
 } from '../core/math';
 import type {
+  CombatEvent,
   DifficultyId,
+  DirtyTrickType,
   EventFormat,
   TrackQuery,
   TrackSample,
@@ -65,6 +67,7 @@ export interface AIDriverState {
   stuckTimer: number;
   recoverTimer: number;
   recoverSteerDir: number;
+  trickCooldownSec: number;
   rng: () => number;
 }
 
@@ -72,6 +75,11 @@ export interface AIControlOptions {
   eventFormat?: EventFormat;
   isFinalLap?: boolean;
   totalLaps?: number;
+  isConvoyBoss?: boolean;
+  isConvoyEscort?: boolean;
+  convoyBossState?: VehicleRuntimeState | null;
+  warlordTrickType?: DirtyTrickType;
+  events?: CombatEvent[];
 }
 
 export function createAIDriverState(
@@ -91,6 +99,7 @@ export function createAIDriverState(
     stuckTimer: 0,
     recoverTimer: 0,
     recoverSteerDir: rng() > 0.5 ? 1 : -1,
+    trickCooldownSec: 5.5 + rng() * 2.5,
     rng,
   };
 }
@@ -159,6 +168,7 @@ export function computeAIControl(
     nitro: false,
     shuntLeft: false,
     shuntRight: false,
+    harpoon: false,
     horn: false,
   };
 
@@ -172,7 +182,7 @@ export function computeAIControl(
   const speed = Math.hypot(state.vel.x, state.vel.z);
   const dp = DIFFICULTY_PARAMS[difficulty];
   const modeAggBoost =
-    options.eventFormat === 'showdown'
+    options.eventFormat === 'showdown' || options.eventFormat === 'convoy'
       ? 1.25
       : options.eventFormat === 'elimination'
         ? 1.15
@@ -293,6 +303,27 @@ export function computeAIControl(
       }
     }
     ai.cachedTargetOffset = bestLane;
+  }
+
+  // Convoy Boss holds a commanding steady centerline; Escorts weave beside boss to block player
+  if (options.isConvoyBoss) {
+    ai.cachedTargetOffset = clamp(ai.cachedTargetOffset * 0.35, -2.5, 2.5);
+  } else if (options.isConvoyEscort && options.convoyBossState) {
+    const boss = options.convoyBossState;
+    const side = ai.preferredLaneFrac >= 0 ? 1 : -1;
+    const weave = Math.sin((proj.s * 0.02) + side) * 2.0;
+    let escortOffset = clamp(boss.projection.lateralOffset + side * 5.8 + weave, -roadW * 0.38, roadW * 0.38);
+    // Actively squeeze player if nearby the convoy!
+    for (let j = 0; j < rivals.length; j++) {
+      const rv = rivals[j];
+      if (!rv.isPlayer || rv.wreckTimer > 0) continue;
+      const dsBoss = signedLoopDelta(boss.projection.s, rv.projection.s, L);
+      if (Math.abs(dsBoss) <= 22) {
+        escortOffset = clamp(rv.projection.lateralOffset, -roadW * 0.38, roadW * 0.38);
+      }
+      break;
+    }
+    ai.cachedTargetOffset = escortOffset;
   }
 
   // -------------------------------------------------------------------------
@@ -442,6 +473,65 @@ export function computeAIControl(
     (isTrailing || options.isFinalLap || state.isBoss)
   ) {
     out.nitro = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Warlord Dirty Tricks (Overhaul #4)
+  // -------------------------------------------------------------------------
+  if (ai.trickCooldownSec > 0) {
+    ai.trickCooldownSec = Math.max(0, ai.trickCooldownSec - dt);
+  }
+  if (state.isBoss && options.warlordTrickType && options.events && ai.trickCooldownSec <= 0) {
+    const trick = options.warlordTrickType;
+    let player: VehicleRuntimeState | null = null;
+    for (let j = 0; j < rivals.length; j++) {
+      if (rivals[j].isPlayer) {
+        player = rivals[j];
+        break;
+      }
+    }
+    if (player && player.wreckTimer <= 0 && player.respawnShieldTimer <= 0) {
+      const dsPlayer = signedLoopDelta(proj.s, player.projection.s, L); // negative = player behind boss
+      const latDiff = Math.abs(player.projection.lateralOffset - proj.lateralOffset);
+      let triggered = false;
+      let label = '';
+
+      if (trick === 'salt_blind' && dsPlayer >= -35 && dsPlayer <= -3 && latDiff <= 8) {
+        triggered = true;
+        label = 'SALT BLIND!';
+      } else if (trick === 'oil_slick' && dsPlayer >= -45 && dsPlayer <= -4) {
+        triggered = true;
+        label = 'OIL DUMP!';
+      } else if (trick === 'flare_mines' && dsPlayer >= -50 && dsPlayer <= -5) {
+        triggered = true;
+        label = 'MINE DROP!';
+      } else if (trick === 'smoke_ram' && dsPlayer >= -12 && dsPlayer <= 25 && latDiff <= 10) {
+        triggered = true;
+        label = 'SMOKE RAM!';
+        out.nitro = !state.nitroOverheated && state.nitroFuel >= 10;
+        const dirSide = player.projection.lateralOffset >= proj.lateralOffset ? 1 : -1;
+        if (dirSide < 0) out.shuntLeft = true;
+        else out.shuntRight = true;
+      }
+
+      if (triggered) {
+        ai.trickCooldownSec = 10.5 + ai.rng() * 3.5;
+        options.events.push({
+          type: 'dirty_trick',
+          actorId: state.id,
+          targetId: player.id,
+          pos: { x: state.pos.x, y: state.pos.y, z: state.pos.z },
+          intensity: 1.0,
+          trickType: trick,
+          label,
+        });
+      }
+    }
+  }
+
+  // Convoy Boss drives steadily so player can hunt & grapple it fairly
+  if (options.isConvoyBoss) {
+    out.throttle = Math.min(out.throttle, 0.88);
   }
 
   return out;

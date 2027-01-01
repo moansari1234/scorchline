@@ -1,0 +1,37 @@
+{
+  "license": "OFL-1.1",
+  "fonts": [
+    {
+      "file": "bebas-neue-400.woff2",
+      "path": "public/assets/fonts/bebas-neue-400.woff2",
+      "family": "Bebas Neue",
+      "weight": 400,
+      "bytes": 12948,
+      "url": "https://cdn.jsdelivr.net/npm/@fontsource/bebas-neue/files/bebas-neue-latin-400-normal.woff2"
+    },
+    {
+      "file": "barlow-condensed-500.woff2",
+      "path": "public/assets/fonts/barlow-condensed-500.woff2",
+      "family": "Barlow Condensed",
+      "weight": 500,
+      "bytes": 21292,
+      "url": "https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed/files/barlow-condensed-latin-500-normal.woff2"
+    },
+    {
+      "file": "barlow-condensed-600.woff2",
+      "path": "public/assets/fonts/barlow-condensed-600.woff2",
+      "family": "Barlow Condensed",
+      "weight": 600,
+      "bytes": 22264,
+      "url": "https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed/files/barlow-condensed-latin-600-normal.woff2"
+    },
+    {
+      "file": "barlow-condensed-700.woff2",
+      "path": "public/assets/fonts/barlow-condensed-700.woff2",
+      "family": "Barlow Condensed",
+      "weight": 700,
+      "bytes": 22388,
+      "url": "https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed/files/barlow-condensed-latin-700-normal.woff2"
+    }
+  ]
+}

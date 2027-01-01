@@ -151,3 +151,13 @@ Sourced unauthenticated from Mint (`mint.gg/free-3d-models`, explicit **CC0 1.0 
 | `autobahn_interceptor` | `track-only-hypercar` (19,092 tris, 2.04 MB) | Mint (`mint.gg`) | https://mint.gg/free-3d-models/track-only-hypercar | CC0 1.0 | "track-only-hypercar" 3D model via Mint (`mint.gg`), CC0 1.0 Universal. | `public/assets/models/base_cars/autobahn_interceptor.glb` | None (unmodified CC0 base GLB for Blender rigging/kitbash). |
 | `kala_bhairav` | `muddy-off-road-4x4` (19,434 tris, 2.97 MB) | Mint (`mint.gg`) | https://mint.gg/free-3d-models/muddy-off-road-4x4 | CC0 1.0 | "muddy-off-road-4x4" 3D model via Mint (`mint.gg`), CC0 1.0 Universal. | `public/assets/models/base_cars/kala_bhairav.glb` | None (unmodified CC0 base GLB for Blender rigging/kitbash). |
 | `wasteland_behemoth` | `heavy-wrecker-tow-truck` (18,846 tris, 2.34 MB) | Mint (`mint.gg`) | https://mint.gg/free-3d-models/heavy-wrecker-tow-truck | CC0 1.0 | "heavy-wrecker-tow-truck" 3D model via Mint (`mint.gg`), CC0 1.0 Universal. | `public/assets/models/base_cars/wasteland_behemoth.glb` | None (unmodified CC0 base GLB for Blender rigging/kitbash). |
+
+---
+
+## 5. Cartographic Map Data & Typography (`public/assets/data/` & `public/assets/fonts/`)
+
+| Asset Name | Author / Creator | Source URL | License | Exact Attribution Notice | File Path | Modifications |
+| --- | --- | --- | :-: | --- | --- | --- |
+| `world_map.json` (`countries-110m.json`) | Natural Earth (`world-atlas@2`) | https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json | Public Domain | Natural Earth vector map data via `world-atlas` (Public Domain). | `public/assets/data/world_map.json` | Decoded TopoJSON arcs to Robinson-projected SVG paths (`viewBox="0 0 1000 500"`), Antarctica clipped at `-56°S`, grouped USA/Europe/India/other + 10 exact lon/lat route pins. |
+| `Bebas Neue` (`400`) | Ryoichi Tsunekawa (Dharma Type) via `@fontsource/bebas-neue` | https://cdn.jsdelivr.net/npm/@fontsource/bebas-neue/files/bebas-neue-latin-400-normal.woff2 | SIL OFL 1.1 | Bebas Neue by Dharma Type, SIL Open Font License 1.1. | `public/assets/fonts/bebas-neue-400.woff2` | None (self-hosted Latin WOFF2). |
+| `Barlow Condensed` (`500`, `600`, `700`) | Jeremy Tribby via `@fontsource/barlow-condensed` | https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed/ | SIL OFL 1.1 | Barlow Condensed by Jeremy Tribby, SIL Open Font License 1.1. | `public/assets/fonts/barlow-condensed-{500,600,700}.woff2` | None (self-hosted Latin WOFF2). |

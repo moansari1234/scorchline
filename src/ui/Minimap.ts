@@ -1,13 +1,9 @@
 /**
- * SCORCHLINE — High-DPI Canvas 2D Top-Down Track Minimap
+ * SCORCHLINE — High-DPI Canvas 2D Top-Down Track Minimap (Junkyard Palette)
  *
- * Pure Canvas 2D renderer (zero Three.js dep). Pre-bakes the banked road
- * ribbon, start/finish line, ramps, boost pads, and hazard markers onto an
- * offscreen canvas per track so per-frame updates only composite the cached
- * track plus dynamic markers (player arrow, rivals, boss skull diamond).
- *
- * Coordinate convention: RH Y-up, -Z forward, +X right -> screen X = +worldX,
- * screen Y = +worldZ (-Z points UP / North).
+ * Pure Canvas 2D renderer (zero Three.js dep). Pre-bakes road ribbon onto an
+ * offscreen canvas per track so per-frame blits cost <0.05 ms.
+ * Zero font sizes under 16px — crisp stencil minimalism in soot/rust/bone/fire.
  */
 
 import { COLORBLIND_PALETTES } from '../core/constants';
@@ -87,15 +83,15 @@ export class Minimap {
     minZ: -100,
     maxZ: 100,
   };
-  private widthCss = 188;
-  private heightCss = 148;
+  private widthCss = 172;
+  private heightCss = 136;
   private dpr = 1;
   private lastPlayerPos: Vec3 | null = null;
-  private lastPlayerHeading = -Math.PI / 2; // North (-Z) on screen
+  private lastPlayerHeading = -Math.PI / 2;
   private staticDirty = true;
   private cachedPaletteMode: ColorblindMode = 'standard';
 
-  constructor(widthPx = 188, heightPx = 148) {
+  constructor(widthPx = 172, heightPx = 136) {
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'minimap-canvas';
     this.canvas.setAttribute('aria-label', 'Track minimap');
@@ -147,7 +143,6 @@ export class Minimap {
 
     if (typeof track.getRawSamples === 'function') {
       const raw = track.getRawSamples();
-      // Downsample evenly up to ~260 points for silky crisp edges & tiny bake cost.
       const step = Math.max(1, Math.floor(raw.length / 260));
       for (let i = 0; i < raw.length; i += step) {
         this.samples.push(raw[i]);
@@ -220,32 +215,10 @@ export class Minimap {
     const dpr = this.dpr;
     const w = this.widthCss;
     const h = this.heightCss;
-    const palette = COLORBLIND_PALETTES[colorblindMode];
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-
-    // Subtle tactical radar grid
-    ctx.strokeStyle = 'rgba(239, 229, 209, 0.06)';
-    ctx.lineWidth = 1;
-    const grid = 24;
-    ctx.beginPath();
-    for (let x = grid; x < w; x += grid) {
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, h);
-    }
-    for (let y = grid; y < h; y += grid) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(w, y + 0.5);
-    }
-    ctx.stroke();
-
-    // North indicator
-    ctx.fillStyle = 'rgba(239, 229, 209, 0.45)';
-    ctx.font = '700 9px "Cascadia Mono", Consolas, monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText('N', w - 7, 12);
 
     if (!this.track || this.samples.length < 3) {
       ctx.restore();
@@ -265,174 +238,43 @@ export class Minimap {
       ctx.closePath();
     };
 
-    // Average width in screen pixels, clamped for crisp legibility
     let avgWidth = 18;
     for (const s of this.samples) avgWidth += s.widthM;
     avgWidth /= this.samples.length + 1;
-    const roadPx = Math.max(5.5, Math.min(12, avgWidth * this.transform.scale * 1.45));
+    const roadPx = Math.max(6, Math.min(11, avgWidth * this.transform.scale * 1.45));
 
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    // Outer shoulder shadow outline
+    // Soot outline + oxidized rust rim + charcoal road
     tracePath();
-    ctx.strokeStyle = 'rgba(13, 9, 7, 0.92)';
+    ctx.strokeStyle = 'rgba(10, 8, 7, 0.95)';
     ctx.lineWidth = roadPx + 5;
     ctx.stroke();
 
-    // Banked road rim hairline
     tracePath();
-    ctx.strokeStyle = 'rgba(217, 83, 30, 0.52)';
-    ctx.lineWidth = roadPx + 2.2;
+    ctx.strokeStyle = 'rgba(140, 56, 24, 0.72)';
+    ctx.lineWidth = roadPx + 2;
     ctx.stroke();
 
-    // Main asphalt ribbon with subtle elevation shading for route readability
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const s of this.samples) {
-      if (s.pos.y < minY) minY = s.pos.y;
-      if (s.pos.y > maxY) maxY = s.pos.y;
-    }
-    const spanY = Math.max(8, maxY - minY);
     tracePath();
-    ctx.strokeStyle = '#3a322b';
+    ctx.strokeStyle = '#332922';
     ctx.lineWidth = roadPx;
     ctx.stroke();
-    if (maxY - minY > 12) {
-      ctx.save();
-      ctx.lineWidth = Math.max(2, roadPx * 0.55);
-      for (let i = 0; i < this.samples.length; i++) {
-        const a = this.samples[i];
-        const b = this.samples[(i + 1) % this.samples.length];
-        const elevFrac = (a.pos.y - minY) / spanY;
-        const r = Math.round(58 + elevFrac * 70);
-        const g = Math.round(50 + elevFrac * 34);
-        const bl = Math.round(43 + elevFrac * 10);
-        ctx.strokeStyle = `rgb(${r},${g},${bl})`;
-        ctx.beginPath();
-        ctx.moveTo(this.toScreenX(a.pos.x), this.toScreenY(a.pos.z));
-        ctx.lineTo(this.toScreenX(b.pos.x), this.toScreenY(b.pos.z));
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
 
-    // Subtle centerline dashed stencil
-    ctx.save();
-    tracePath();
-    ctx.strokeStyle = 'rgba(239, 229, 209, 0.34)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.stroke();
-    ctx.restore();
-
-    // Boost pads
-    if (this.track.boostPads) {
-      ctx.fillStyle = '#38bdf8';
-      for (const pad of this.track.boostPads) {
-        const sm = this.track.sampleAtS(pad.s);
-        const wx = sm.pos.x + sm.right.x * pad.lateralOffset;
-        const wz = sm.pos.z + sm.right.z * pad.lateralOffset;
-        const sx = this.toScreenX(wx);
-        const sy = this.toScreenY(wz);
-        ctx.beginPath();
-        ctx.arc(sx, sy, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // Ramps (amber chevron bars)
-    if (this.track.ramps) {
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 1.6;
-      for (const ramp of this.track.ramps) {
-        const sm = this.track.sampleAtS(ramp.s);
-        const wx = sm.pos.x + sm.right.x * ramp.lateralOffset;
-        const wz = sm.pos.z + sm.right.z * ramp.lateralOffset;
-        const sx = this.toScreenX(wx);
-        const sy = this.toScreenY(wz);
-        const ang = Math.atan2(sm.tangent.z, sm.tangent.x);
-        ctx.save();
-        ctx.translate(sx, sy);
-        ctx.rotate(ang);
-        ctx.beginPath();
-        ctx.moveTo(-2, -3);
-        ctx.lineTo(2, 0);
-        ctx.lineTo(-2, 3);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    // Hazards (muted dots)
-    if (this.track.hazards) {
-      ctx.fillStyle = palette.hazard;
-      ctx.globalAlpha = 0.65;
-      for (const hz of this.track.hazards) {
-        const sm = this.track.sampleAtS(hz.s);
-        const wx = sm.pos.x + sm.right.x * hz.lateralOffset;
-        const wz = sm.pos.z + sm.right.z * hz.lateralOffset;
-        ctx.beginPath();
-        ctx.arc(this.toScreenX(wx), this.toScreenY(wz), 1.9, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    }
-
-    // Pickups (scrap gold squares, repair emerald crosses)
-    if (this.track.pickups) {
-      for (const pk of this.track.pickups) {
-        const sm = this.track.sampleAtS(pk.s);
-        const wx = sm.pos.x + sm.right.x * pk.lateralOffset;
-        const wz = sm.pos.z + sm.right.z * pk.lateralOffset;
-        const sx = this.toScreenX(wx);
-        const sy = this.toScreenY(wz);
-        if (pk.type === 'repair') {
-          ctx.strokeStyle = palette.repair;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(sx - 2.5, sy);
-          ctx.lineTo(sx + 2.5, sy);
-          ctx.moveTo(sx, sy - 2.5);
-          ctx.lineTo(sx, sy + 2.5);
-          ctx.stroke();
-        } else {
-          ctx.fillStyle = pk.type === 'nitro' ? palette.nitro : palette.scrap;
-          ctx.fillRect(sx - 1.8, sy - 1.8, 3.6, 3.6);
-        }
-      }
-    }
-
-    // Start / Finish checkered gate at s = 0
+    // Start / Finish notch at s = 0
     const sf = this.track.sampleAtS(0);
     const sfx = this.toScreenX(sf.pos.x);
     const sfy = this.toScreenY(sf.pos.z);
-    const perpX = sf.right.x;
-    const perpY = sf.right.z;
-    const pLen = Math.hypot(perpX, perpY) || 1;
-    const nx = (perpX / pLen) * (roadPx * 0.68);
-    const ny = (perpY / pLen) * (roadPx * 0.68);
-    ctx.strokeStyle = '#0d0907';
-    ctx.lineWidth = 4.6;
+    const pLen = Math.hypot(sf.right.x, sf.right.z) || 1;
+    const nx = (sf.right.x / pLen) * (roadPx * 0.75);
+    const ny = (sf.right.z / pLen) * (roadPx * 0.75);
+    ctx.strokeStyle = '#ebe1cf';
+    ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.moveTo(sfx - nx, sfy - ny);
     ctx.lineTo(sfx + nx, sfy + ny);
     ctx.stroke();
-    ctx.strokeStyle = '#efe5d1';
-    ctx.lineWidth = 2.6;
-    ctx.setLineDash([2.5, 2.5]);
-    ctx.beginPath();
-    ctx.moveTo(sfx - nx, sfy - ny);
-    ctx.lineTo(sfx + nx, sfy + ny);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Track length badge (distinguishes 3.0 km Hoover vs 5.1 km Thar scale)
-    const kmLabel = `${(this.track.totalLength / 1000).toFixed(1)} KM`;
-    ctx.fillStyle = 'rgba(239, 229, 209, 0.52)';
-    ctx.font = '700 8.5px "Cascadia Mono", Consolas, monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(kmLabel, w - 7, h - 6);
 
     ctx.restore();
     this.staticDirty = false;
@@ -455,7 +297,6 @@ export class Minimap {
     ctx.drawImage(this.staticCanvas, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Draw non-player rivals first, then boss, then player on top
     let playerMarker: HudRivalMarker | null = null;
     const bosses: HudRivalMarker[] = [];
 
@@ -472,25 +313,23 @@ export class Minimap {
       const sx = this.toScreenX(m.pos.x);
       const sy = this.toScreenY(m.pos.z);
       ctx.fillStyle = palette.rival;
-      ctx.strokeStyle = '#0d0907';
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#0a0807';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(sx, sy, 3.6, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
 
-    // Warlord Boss: pulsing diamond + mini skull cross
     for (const b of bosses) {
       const sx = this.toScreenX(b.pos.x);
       const sy = this.toScreenY(b.pos.z);
-      const pulse = 1 + Math.sin(t * 7) * 0.14;
-      const r = 6.2 * pulse;
+      const r = 6.6 * (1 + Math.sin(t * 7) * 0.14);
       ctx.save();
       ctx.translate(sx, sy);
-      ctx.fillStyle = palette.boss;
-      ctx.strokeStyle = '#0d0907';
-      ctx.lineWidth = 1.8;
+      ctx.fillStyle = '#f97316';
+      ctx.strokeStyle = '#0a0807';
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(0, -r);
       ctx.lineTo(r, 0);
@@ -499,17 +338,9 @@ export class Minimap {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-
-      // Tiny dark skull glyph inside diamond
-      ctx.fillStyle = '#0d0907';
-      ctx.beginPath();
-      ctx.arc(0, -0.6, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillRect(-1.2, 1.0, 2.4, 1.5);
       ctx.restore();
     }
 
-    // Player heading arrow
     if (playerMarker) {
       if (typeof opts.playerHeadingRad === 'number' && Number.isFinite(opts.playerHeadingRad)) {
         this.lastPlayerHeading = opts.playerHeadingRad;
@@ -532,13 +363,13 @@ export class Minimap {
       ctx.translate(sx, sy);
       ctx.rotate(this.lastPlayerHeading);
       ctx.fillStyle = palette.player;
-      ctx.strokeStyle = '#0d0907';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#0a0807';
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.moveTo(7.5, 0);
-      ctx.lineTo(-5.2, -4.8);
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-5.5, -5);
       ctx.lineTo(-2.6, 0);
-      ctx.lineTo(-5.2, 4.8);
+      ctx.lineTo(-5.5, 5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();

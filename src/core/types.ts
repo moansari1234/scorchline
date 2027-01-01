@@ -44,6 +44,7 @@ export type GameStateId =
   | 'SETTINGS'
   | 'CREDITS'
   | 'RACE_LOADING'
+  | 'WARLORD_INTRO'
   | 'COUNTDOWN'
   | 'RACING'
   | 'PAUSED'
@@ -54,7 +55,7 @@ export type GameStateId =
 export type DifficultyId = 'easy' | 'medium' | 'hard' | 'fury';
 export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
 export type CameraMode = 'chase' | 'close' | 'hood' | 'cinematic';
-export type EventFormat = 'circuit' | 'elimination' | 'showdown';
+export type EventFormat = 'circuit' | 'elimination' | 'showdown' | 'convoy';
 export type RouteVariant = 'standard' | 'reverse' | 'storm';
 export type ColorblindMode = 'standard' | 'deuteranopia' | 'protanopia' | 'tritanopia';
 export type SpeedUnit = 'kmh' | 'mph';
@@ -331,6 +332,70 @@ export interface UpgradedVehicleSpec extends VehiclePhysicsSpec {
   shuntCooldownSec: number;    // 1.40 .. 1.05
 }
 
+export type DirtyTrickType = 'salt_blind' | 'oil_slick' | 'flare_mines' | 'smoke_ram';
+
+export type WarlordId =
+  | 'salt_king_boone'
+  | 'slick_vance'
+  | 'klara_ironjaw'
+  | 'raja_bhairav';
+
+export interface WarlordDef {
+  id: WarlordId;
+  name: string;
+  title: string;
+  threatLine: string;
+  portraitPath: string;
+  rigId: VehicleId;
+  trickType: DirtyTrickType;
+  region: RegionId;
+}
+
+export type ConvoyPartId = 'plow' | 'left_guard' | 'fuel_tank' | 'rear_door';
+
+export interface ConvoyPartState {
+  id: ConvoyPartId;
+  label: string;
+  hp: number;
+  maxHp: number;
+  detached: boolean;
+  localOffset: Vec3Tuple;
+}
+
+export interface ConvoyState {
+  active: boolean;
+  bossVehicleId: string;
+  parts: ConvoyPartState[];
+  escortIds: string[];
+  integrityFrac: number;
+}
+
+export interface HarpoonState {
+  active: boolean;
+  ownerId: string;
+  targetId: string | null;
+  targetPartId: ConvoyPartId | null;
+  tension: number; // 0..1
+  timerSec: number;
+  maxRangeM: number;
+  cooldownSec: number;
+  lockedTargetId: string | null;
+  lockedPartId: ConvoyPartId | null;
+  lockedScreenX?: number;
+  lockedScreenY?: number;
+}
+
+export type DebrisKind = 'door' | 'bumper' | 'wheel' | 'convoy_plate';
+
+export interface DebrisSpawnEvent {
+  id: string;
+  kind: DebrisKind;
+  pos: Vec3;
+  vel: Vec3;
+  colorHex: number;
+  scale: number;
+}
+
 export interface VehicleControlInput {
   throttle: number;   // [0..1]
   brake: number;      // [0..1]
@@ -339,6 +404,7 @@ export interface VehicleControlInput {
   nitro: boolean;
   shuntLeft: boolean;
   shuntRight: boolean;
+  harpoon: boolean;
   horn: boolean;
 }
 
@@ -348,6 +414,7 @@ export interface InputState extends VehicleControlInput {
   resetCar: boolean;
   pause: boolean;
   muteToggle: boolean;
+  skipIntro: boolean;
   activeDevice: ActiveInputDevice;
 }
 
@@ -359,6 +426,7 @@ export interface TouchControlState {
   nitro: boolean;
   shuntLeft: boolean;
   shuntRight: boolean;
+  harpoon?: boolean;
 }
 
 export interface VehicleRuntimeState {
@@ -427,7 +495,13 @@ export type CombatEventType =
   | 'airtime_bank'
   | 'clean_sector'
   | 'gear_shift'
-  | 'launch_boost';
+  | 'launch_boost'
+  | 'harpoon_fire'
+  | 'harpoon_rip'
+  | 'convoy_part_rip'
+  | 'dirty_trick'
+  | 'engine_cough'
+  | 'debris_spawn';
 
 export interface CombatEvent {
   type: CombatEventType;
@@ -440,6 +514,9 @@ export interface CombatEvent {
   scoreAwarded?: number;
   scrapAwarded?: number;
   label?: string;
+  partId?: ConvoyPartId;
+  trickType?: DirtyTrickType;
+  debris?: DebrisSpawnEvent;
 }
 
 export interface UpgradeLevels {
@@ -689,6 +766,13 @@ export interface HudSnapshot {
   activeEventLabel: string;
   markers: HudRivalMarker[];
   toasts: HudToast[];
+  dirtyTrickActive?: DirtyTrickType | null;
+  saltBlindAlpha?: number;
+  sandstormFrac?: number;
+  engineCoughing?: boolean;
+  harpoon?: HarpoonState;
+  convoy?: ConvoyState;
+  warlordIntro?: WarlordDef | null;
 }
 
 export interface AudioManifestTrack {

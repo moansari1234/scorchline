@@ -678,6 +678,30 @@ const MODEL_CREDITS: readonly CreditsEntry[] = [
     sourceUrl: 'https://mint.gg/free-3d-models/heavy-wrecker-tow-truck',
     attribution: '"heavy-wrecker-tow-truck" 3D model via Mint (mint.gg), CC0 1.0 Universal. Rigged & kitbashed in Blender 4.2.16 (rigs/wasteland_behemoth.glb).',
   },
+  {
+    kind: 'texture',
+    name: 'world_map.json (Natural Earth 110m)',
+    author: 'Natural Earth (world-atlas@2)',
+    license: 'Public Domain',
+    sourceUrl: 'https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json',
+    attribution: 'Natural Earth vector map data via world-atlas (Public Domain), Robinson-projected.',
+  },
+  {
+    kind: 'software',
+    name: 'Bebas Neue (400)',
+    author: 'Ryoichi Tsunekawa (Dharma Type)',
+    license: 'SIL OFL 1.1',
+    sourceUrl: 'https://cdn.jsdelivr.net/npm/@fontsource/bebas-neue/files/bebas-neue-latin-400-normal.woff2',
+    attribution: 'Bebas Neue by Dharma Type, SIL Open Font License 1.1.',
+  },
+  {
+    kind: 'software',
+    name: 'Barlow Condensed (500/600/700)',
+    author: 'Jeremy Tribby',
+    license: 'SIL OFL 1.1',
+    sourceUrl: 'https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed/',
+    attribution: 'Barlow Condensed by Jeremy Tribby, SIL Open Font License 1.1.',
+  },
 ];
 
 export const STATIC_CREDITS: readonly CreditsEntry[] = [

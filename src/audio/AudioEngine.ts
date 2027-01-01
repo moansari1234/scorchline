@@ -83,8 +83,11 @@ const PICKUP_COOLDOWN_MS = 45;
 const SHIFT_COOLDOWN_MS = 120;
 const OVERHEAT_CHIRP_COOLDOWN_MS = 720;
 const HORN_COOLDOWN_MS = 350;
+const COUGH_POP_MIN_MS = 230;
+const WELD_COOLDOWN_MS = 140;
 const MANIFEST_RETRY_COOLDOWN_MS = 5000;
 const PAUSE_DUCK_FACTOR = 0.25; // ~ -12 dB
+const NITRO_DUCK_FACTOR = 0.16; // ~ -16 dB (engine drowns music on nitro)
 
 const LOOSE_SURFACES = new Set<SurfaceId>(['red_dirt', 'sand', 'red_mud', 'salt_flat']);
 const HARD_SURFACES = new Set<SurfaceId>([
@@ -315,11 +318,22 @@ export class AudioEngine {
   private skidGritGain: GainNode | null = null;
   private skidGain: GainNode | null = null;
 
-  // Nitro afterburner
+  // Nitro afterburner & crackle
   private nitroSource: AudioBufferSourceNode | null = null;
   private nitroFilter: BiquadFilterNode | null = null;
   private nitroSubOsc: OscillatorNode | null = null;
   private nitroGain: GainNode | null = null;
+  private nitroCrackleSource: AudioBufferSourceNode | null = null;
+  private nitroCrackleGain: GainNode | null = null;
+
+  // Harpoon metallic chain strain rig
+  private harpoonOsc1: OscillatorNode | null = null;
+  private harpoonOsc2: OscillatorNode | null = null;
+  private harpoonLfo: OscillatorNode | null = null;
+  private harpoonFilter: BiquadFilterNode | null = null;
+  private harpoonNoiseSource: AudioBufferSourceNode | null = null;
+  private harpoonNoiseFilter: BiquadFilterNode | null = null;
+  private harpoonGain: GainNode | null = null;
 
   // Wind & sandstorm bed
   private windSource: AudioBufferSourceNode | null = null;
@@ -329,6 +343,10 @@ export class AudioEngine {
   private stormFilter: BiquadFilterNode | null = null;
   private stormLfo: OscillatorNode | null = null;
   private stormGain: GainNode | null = null;
+  private stormRoarSource: AudioBufferSourceNode | null = null;
+  private stormRoarFilter: BiquadFilterNode | null = null;
+  private stormRoarLfo: OscillatorNode | null = null;
+  private stormRoarGain: GainNode | null = null;
 
   // Streaming music player state
   private manifest: AudioManifestTrack[] = [];
@@ -382,7 +400,12 @@ export class AudioEngine {
   private lastBoostMs = 0;
   private lastOverheatChirpMs = 0;
   private lastHornMs = 0;
+  private lastCoughPopMs = 0;
+  private nextCoughPopGapMs = 310;
+  private lastWeldMs = 0;
   private wasNitroOverheated = false;
+  private wasNitroActive = false;
+  private nitroDuckActive = false;
   private warnLogged = new Set<string>();
 
   // Bound gesture handlers
@@ -549,6 +572,9 @@ export class AudioEngine {
   public setPaused(paused: boolean): void {
     this.softPaused = paused;
     this.setMusicDucking('pause', paused ? PAUSE_DUCK_FACTOR : null);
+    if (paused) {
+      this.setHarpoonTension(0);
+    }
     if (this.ctx) {
       safeSetTarget(this.engineDuckGain?.gain ?? null, paused ? 0.08 : 1.0, this.ctx, 0.06, 0, 1);
     }
@@ -558,6 +584,7 @@ export class AudioEngine {
 
   public pauseAll(): void {
     this.hardPaused = true;
+    this.setHarpoonTension(0);
     this.stopFallbackTimerOnly();
     if (this.decks) {
       this.decks[0].el.pause();
@@ -651,9 +678,16 @@ export class AudioEngine {
     stopNode(this.skidSource);
     stopNode(this.nitroSource);
     stopNode(this.nitroSubOsc);
+    stopNode(this.nitroCrackleSource);
+    stopNode(this.harpoonOsc1);
+    stopNode(this.harpoonOsc2);
+    stopNode(this.harpoonLfo);
+    stopNode(this.harpoonNoiseSource);
     stopNode(this.windSource);
     stopNode(this.stormSource);
     stopNode(this.stormLfo);
+    stopNode(this.stormRoarSource);
+    stopNode(this.stormRoarLfo);
 
     this.engineOsc1 = null;
     this.engineOsc2 = null;
@@ -665,9 +699,16 @@ export class AudioEngine {
     this.skidSource = null;
     this.nitroSource = null;
     this.nitroSubOsc = null;
+    this.nitroCrackleSource = null;
+    this.harpoonOsc1 = null;
+    this.harpoonOsc2 = null;
+    this.harpoonLfo = null;
+    this.harpoonNoiseSource = null;
     this.windSource = null;
     this.stormSource = null;
     this.stormLfo = null;
+    this.stormRoarSource = null;
+    this.stormRoarLfo = null;
 
     if (this.ctx) {
       const ctx = this.ctx;
@@ -804,12 +845,21 @@ export class AudioEngine {
 
   public setStormIntensity(intensity: number): void {
     this.stormIntensity = clamp01(intensity, 0);
+    const ctx = this.ctx;
+    if (ctx && ctx.state === 'running') {
+      const s = this.stormIntensity;
+      safeSetTarget(this.stormFilter?.frequency ?? null, 320 + s * 290, ctx, 0.14, 160, 1400);
+      safeSetTarget(this.stormGain?.gain ?? null, s * 0.28, ctx, 0.16, 0, 0.52);
+      safeSetTarget(this.stormRoarFilter?.frequency ?? null, 150 + s * 290, ctx, 0.16, 90, 900);
+      safeSetTarget(this.stormRoarGain?.gain ?? null, s * s * 0.36, ctx, 0.18, 0, 0.48);
+    }
   }
 
   /** Enable/disable continuous engine & wind bed (e.g. quiet in menus vs live in garage/race). */
   public setVehicleAudioIdle(enabled: boolean): void {
     if (!enabled) {
-      this.updateVehicleAudio(0, 7000, 0, 0, 0, false, false, 1, 0, 'asphalt', false, 0);
+      this.setHarpoonTension(0);
+      this.updateVehicleAudio(0, 7000, 0, 0, 0, false, false, 1, 0, 'asphalt', false, 0, false);
     }
   }
 
@@ -875,6 +925,7 @@ export class AudioEngine {
     surface: SurfaceId,
     airborne: boolean,
     masterScale = 1.0,
+    coughing = false,
   ): void {
     const ctx = this.ctx;
     if (this.disposed || !ctx || ctx.state !== 'running') return;
@@ -888,56 +939,93 @@ export class AudioEngine {
     const slip = clamp01(wheelSlipMax, 0);
     const scale = clamp01(masterScale, 1);
     const safeGear = Number.isFinite(gear) ? Math.round(gear) : 1;
+    const nowMs = Date.now();
+    const nitroOn = nitroActive && !nitroOverheated && scale > 0.05;
 
-    // 1. Layered cross-plane V8 engine synth
-    const baseHz = 36 + rpmNorm * 148 + (nitroActive ? 14 : 0) + (airborne ? 6 * thr : 0);
-    const clampedHz = finiteNum(baseHz, 44, 28, 320);
+    // 0. [SOUL #7] Nitro aggressively drowns music (-16 dB) and releases over ~0.6 s
+    if (nitroOn !== this.nitroDuckActive) {
+      this.nitroDuckActive = nitroOn;
+      this.setMusicDucking('nitro', nitroOn ? NITRO_DUCK_FACTOR : null);
+    }
 
-    safeSetTarget(this.engineOsc1?.frequency ?? null, clampedHz, ctx, 0.025, 24, 420);
-    safeSetTarget(this.engineOsc2?.frequency ?? null, clampedHz * 1.008, ctx, 0.025, 24, 420);
-    safeSetTarget(this.engineOsc3?.frequency ?? null, clampedHz * 0.5, ctx, 0.025, 16, 220);
-    safeSetTarget(this.engineSubOsc?.frequency ?? null, clampedHz * 0.5, ctx, 0.025, 16, 220);
+    // Engine cough / damaged cylinder misfire sputter modulation
+    let coughPitchMult = 1.0;
+    let coughGainMult = 1.0;
+    if (coughing && scale > 0.05) {
+      const wave =
+        Math.sin(nowMs * 0.043) * 0.5 +
+        Math.sin(nowMs * 0.107) * 0.35 +
+        Math.cos(nowMs * 0.193) * 0.15;
+      if (wave < -0.28) {
+        coughPitchMult = 0.72 + (wave + 1.0) * 0.2;
+        coughGainMult = 0.34;
+      } else if (wave > 0.55) {
+        coughPitchMult = 1.05;
+        coughGainMult = 1.12;
+      } else {
+        coughPitchMult = 0.94;
+        coughGainMult = 0.85;
+      }
+      if (nowMs - this.lastCoughPopMs >= this.nextCoughPopGapMs) {
+        this.lastCoughPopMs = nowMs;
+        this.nextCoughPopGapMs = COUGH_POP_MIN_MS + Math.floor(Math.random() * 340);
+        this.triggerCoughPop(scale);
+      }
+    }
 
-    // Choppy cam lope LFO softens as RPM rises
-    const lopeRate = 10 + rpmNorm * 28;
-    const lopeDepth = (1 - Math.min(1, rpmNorm * 1.35)) * 0.065 * scale;
+    // 1. Layered cross-plane V8 engine synth (+50% brutal roar punch on nitro)
+    const nitroEngineBoost = nitroOn ? 1.52 : 1.0;
+    const nitroSubBoost = nitroOn ? 1.55 : 1.0;
+    const baseHz =
+      (36 + rpmNorm * 148 + (nitroOn ? 19 : 0) + (airborne ? 6 * thr : 0)) * coughPitchMult;
+    const clampedHz = finiteNum(baseHz, 44, 24, 360);
+
+    safeSetTarget(this.engineOsc1?.frequency ?? null, clampedHz, ctx, 0.025, 22, 460);
+    safeSetTarget(this.engineOsc2?.frequency ?? null, clampedHz * 1.008, ctx, 0.025, 22, 460);
+    safeSetTarget(this.engineOsc3?.frequency ?? null, clampedHz * 0.5, ctx, 0.025, 14, 240);
+    safeSetTarget(this.engineSubOsc?.frequency ?? null, clampedHz * 0.5, ctx, 0.025, 14, 240);
+
+    // Choppy cam lope LFO softens as RPM rises (rougher when coughing)
+    const lopeRate = (10 + rpmNorm * 28) * (coughing ? 0.72 : 1.0);
+    const lopeDepth =
+      (1 - Math.min(1, rpmNorm * 1.35)) * 0.065 * scale + (coughing ? 0.06 * scale : 0);
     safeSetTarget(this.engineLfo?.frequency ?? null, lopeRate, ctx, 0.05, 4, 60);
-    safeSetTarget(this.engineLfoGain?.gain ?? null, lopeDepth, ctx, 0.05, 0, 0.25);
+    safeSetTarget(this.engineLfoGain?.gain ?? null, lopeDepth, ctx, 0.05, 0, 0.3);
 
-    const filterCut = 175 + rpmNorm * 1450 + thr * 920 + (nitroActive ? 550 : 0);
-    const filterQ = 1.6 + thr * 1.15 + rpmNorm * 0.55;
-    safeSetTarget(this.engineFilter?.frequency ?? null, filterCut, ctx, 0.03, 90, 4800);
-    safeSetTarget(this.engineFilter?.Q ?? null, filterQ, ctx, 0.04, 0.5, 6);
+    const filterCut = 175 + rpmNorm * 1450 + thr * 920 + (nitroOn ? 920 : 0);
+    const filterQ = 1.6 + thr * 1.15 + rpmNorm * 0.55 + (nitroOn ? 0.6 : 0);
+    safeSetTarget(this.engineFilter?.frequency ?? null, filterCut, ctx, 0.03, 90, 5600);
+    safeSetTarget(this.engineFilter?.Q ?? null, filterQ, ctx, 0.04, 0.5, 6.5);
 
     const airAtten = airborne ? 0.78 : 1.0;
     const idlePresence = 0.085 + rpmNorm * 0.095 + thr * 0.14;
     safeSetTarget(
       this.engineBodyGain?.gain ?? null,
-      idlePresence * airAtten * scale,
+      idlePresence * airAtten * scale * nitroEngineBoost * coughGainMult,
       ctx,
-      0.035,
+      0.032,
       0,
-      0.55,
+      0.85,
     );
     safeSetTarget(
       this.engineSubGain?.gain ?? null,
-      (0.065 + thr * 0.09 + rpmNorm * 0.04) * airAtten * scale,
+      (0.065 + thr * 0.09 + rpmNorm * 0.04) * airAtten * scale * nitroSubBoost * coughGainMult,
       ctx,
-      0.04,
+      0.036,
       0,
-      0.35,
+      0.55,
     );
 
-    // 2. Supercharger / turbo high-Q whine
-    const turboFreq = 860 + spool * 2650 + rpmNorm * 650;
-    const turboLevel = Math.pow(spool, 1.3) * (0.045 + thr * 0.065) * scale;
-    safeSetTarget(this.turboOsc?.frequency ?? null, turboFreq, ctx, 0.03, 400, 6000);
-    safeSetTarget(this.turboHarmonic?.frequency ?? null, turboFreq * 1.5, ctx, 0.03, 600, 9000);
-    safeSetTarget(this.turboFilter?.frequency ?? null, turboFreq, ctx, 0.03, 400, 6500);
-    safeSetTarget(this.turboGain?.gain ?? null, turboLevel, ctx, 0.04, 0, 0.25);
+    // 2. Supercharger / turbo high-Q scream (+55% on nitro)
+    const turboFreq = (860 + spool * 2650 + rpmNorm * 650 + (nitroOn ? 520 : 0)) * (coughing ? 0.92 + 0.08 * coughPitchMult : 1.0);
+    const turboBoost = nitroOn ? 1.55 : 1.0;
+    const turboLevel = Math.pow(spool, 1.3) * (0.045 + thr * 0.065) * scale * turboBoost;
+    safeSetTarget(this.turboOsc?.frequency ?? null, turboFreq, ctx, 0.03, 400, 6800);
+    safeSetTarget(this.turboHarmonic?.frequency ?? null, turboFreq * 1.5, ctx, 0.03, 600, 9800);
+    safeSetTarget(this.turboFilter?.frequency ?? null, turboFreq, ctx, 0.03, 400, 7200);
+    safeSetTarget(this.turboGain?.gain ?? null, turboLevel, ctx, 0.035, 0, 0.42);
 
     // 3. Gear shift exhaust pop & BOV hiss
-    const nowMs = Date.now();
     if (
       scale > 0.05 &&
       safeGear !== this.lastGear &&
@@ -989,25 +1077,41 @@ export class AudioEngine {
     safeSetTarget(this.skidGritFilter?.frequency ?? null, gritFreq, ctx, 0.04, 800, 7500);
     safeSetTarget(this.skidGritGain?.gain ?? null, gritLevel, ctx, 0.04, 0, 0.2);
 
-    // 5. Nitro afterburner roar & overheat chirp
-    const nitroOn = nitroActive && !nitroOverheated && scale > 0.01;
+    // 5. Nitro afterburner roar, ignition boom, crackle & overheat chirp
+    if (nitroOn && !this.wasNitroActive) {
+      this.playSubDrop(ctx.currentTime, 130, 42, 0.26, 0.36 * scale, this.sfxGain);
+      this.playNoiseBurst(ctx.currentTime, 0.22, 680, 0.9, 'bandpass', 0.3 * scale, this.sfxGain);
+    }
+    this.wasNitroActive = nitroOn;
+
+    const crackleFlicker = nitroOn
+      ? (0.55 + 0.45 * Math.sin(nowMs * 0.089) * Math.sin(nowMs * 0.217) + Math.random() * 0.35)
+      : 0;
     safeSetTarget(
       this.nitroFilter?.frequency ?? null,
-      nitroOn ? 460 + speedFrac * 340 : 220,
+      nitroOn ? 520 + speedFrac * 440 : 220,
       ctx,
-      0.04,
+      0.035,
       100,
-      2000,
+      2400,
     );
     safeSetTarget(
       this.nitroSubOsc?.frequency ?? null,
-      nitroOn ? 62 + speedFrac * 26 : 52,
+      nitroOn ? 64 + speedFrac * 30 : 52,
       ctx,
-      0.04,
+      0.035,
       36,
-      160,
+      175,
     );
-    safeSetTarget(this.nitroGain?.gain ?? null, nitroOn ? 0.28 * scale : 0, ctx, 0.03, 0, 0.45);
+    safeSetTarget(this.nitroGain?.gain ?? null, nitroOn ? 0.44 * scale : 0, ctx, 0.028, 0, 0.72);
+    safeSetTarget(
+      this.nitroCrackleGain?.gain ?? null,
+      nitroOn ? Math.min(0.24, 0.14 * crackleFlicker * scale) : 0,
+      ctx,
+      0.015,
+      0,
+      0.32,
+    );
 
     if (nitroOverheated && scale > 0.05) {
       if (!this.wasNitroOverheated || nowMs - this.lastOverheatChirpMs >= OVERHEAT_CHIRP_COOLDOWN_MS) {
@@ -1017,21 +1121,193 @@ export class AudioEngine {
     }
     this.wasNitroOverheated = nitroOverheated;
 
-    // 6. Speed-scaled wind & dust-storm howl bed
-    const windFreq = 180 + speedFrac * 740 + this.stormIntensity * 180;
+    // 6. Speed-scaled wind & terrifying sandstorm wall roar/howl bed
+    const s = this.stormIntensity;
+    const windFreq = 180 + speedFrac * 740 + s * 220;
     const windLevel = (0.025 + speedFrac * 0.16) * (0.35 + scale * 0.65);
-    const stormLevel = this.stormIntensity * (0.14 + speedFrac * 0.08);
-    safeSetTarget(this.windFilter?.frequency ?? null, windFreq, ctx, 0.08, 100, 2600);
+    const stormHowlLevel = s * (0.24 + speedFrac * 0.16);
+    const stormRoarLevel = s * s * (0.32 + speedFrac * 0.12);
+    safeSetTarget(this.windFilter?.frequency ?? null, windFreq, ctx, 0.08, 100, 2800);
     safeSetTarget(this.windGain?.gain ?? null, windLevel, ctx, 0.08, 0, 0.35);
     safeSetTarget(
       this.stormFilter?.frequency ?? null,
-      340 + this.stormIntensity * 180 + speedFrac * 110,
+      320 + s * 290 + speedFrac * 120,
       ctx,
       0.12,
       160,
-      1200,
+      1400,
     );
-    safeSetTarget(this.stormGain?.gain ?? null, stormLevel, ctx, 0.12, 0, 0.32);
+    safeSetTarget(this.stormGain?.gain ?? null, stormHowlLevel, ctx, 0.12, 0, 0.52);
+    safeSetTarget(
+      this.stormRoarFilter?.frequency ?? null,
+      150 + s * 290 + speedFrac * 90,
+      ctx,
+      0.14,
+      90,
+      900,
+    );
+    safeSetTarget(this.stormRoarGain?.gain ?? null, stormRoarLevel, ctx, 0.14, 0, 0.48);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Signature Soul & Junkyard Foley (Harpoon, War Drums, Welding)
+  // ---------------------------------------------------------------------------
+
+  /** [SOUL #2] Pneumatic harpoon launch THUNK + steel cable zip. */
+  public playHarpoonFire(): void {
+    const ctx = this.ctx;
+    if (this.disposed || !ctx || ctx.state !== 'running' || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    // Pneumatic launch piston THUNK
+    this.playSubDrop(now, 195, 46, 0.22, 0.52);
+    this.playNoiseBurst(now, 0.14, 480, 1.1, 'bandpass', 0.38);
+    // Razor steel chain zip flying outward
+    this.playToneSweep(880, 3400, now + 0.02, 0.18, 'sawtooth', 0.16, 5200);
+    this.playNoiseBurst(now + 0.015, 0.2, 3200, 3.8, 'bandpass', 0.26);
+    this.playToneSweep(280, 140, now + 0.01, 0.12, 'square', 0.12, 1600);
+  }
+
+  /** [SOUL #2] Continuous metallic chain strain whine & groan driven by tether tension [0..1]. */
+  public setHarpoonTension(tension: number): void {
+    const ctx = this.ctx;
+    if (this.disposed || !ctx || ctx.state !== 'running') return;
+    const t = this.softPaused || this.hardPaused ? 0 : clamp01(tension, 0);
+    if (t <= 0.01) {
+      safeSetTarget(this.harpoonGain?.gain ?? null, 0, ctx, 0.04, 0, 0.4);
+      return;
+    }
+    const baseHz = 260 + t * 1120;
+    const filterHz = 520 + t * 2900;
+    safeSetTarget(this.harpoonOsc1?.frequency ?? null, baseHz, ctx, 0.03, 120, 3200);
+    safeSetTarget(this.harpoonOsc2?.frequency ?? null, baseHz * 1.498, ctx, 0.03, 180, 4800);
+    safeSetTarget(this.harpoonFilter?.frequency ?? null, filterHz, ctx, 0.03, 250, 5800);
+    safeSetTarget(this.harpoonNoiseFilter?.frequency ?? null, 1300 + t * 2500, ctx, 0.03, 600, 6200);
+    safeSetTarget(this.harpoonLfo?.frequency ?? null, 4 + t * 17, ctx, 0.04, 1, 30);
+    safeSetTarget(this.harpoonGain?.gain ?? null, 0.05 + t * t * 0.24, ctx, 0.03, 0, 0.36);
+  }
+
+  /** [SOUL #2] Explosive metal SHRIEK-TEAR when harpoon rips off armor, wheel, or door. */
+  public playHarpoonRip(): void {
+    this.setHarpoonTension(0);
+    const ctx = this.ctx;
+    if (this.disposed || !ctx || ctx.state !== 'running' || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    this.duckMusic(0.32, 1.0);
+    // Brutal tearing metal shriek
+    this.playToneSweep(2350, 390, now, 0.38, 'sawtooth', 0.26, 5200);
+    this.playToneSweep(1680, 520, now + 0.02, 0.32, 'square', 0.16, 4200);
+    this.playNoiseBurst(now, 0.36, 3500, 3.0, 'bandpass', 0.38);
+    // Violent sub impact & crunch
+    this.playSubDrop(now, 155, 28, 0.52, 0.58);
+    this.playNoiseBurst(now, 0.28, 720, 0.9, 'bandpass', 0.42);
+    // Rattling chain snap tail
+    this.playNoiseBurst(now + 0.18, 0.22, 4600, 4.5, 'bandpass', 0.18);
+    this.playToneSweep(980, 640, now + 0.22, 0.14, 'triangle', 0.12, 3200);
+  }
+
+  /** [SOUL #4] Cinematic 3-second Warlord entrance war drums, anvil hits & brassy war-horn swell. */
+  public playWarDrums(): void {
+    const ctx = this.ctx;
+    if (this.disposed || !ctx || ctx.state !== 'running' || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    this.duckMusic(0.22, 3.3);
+
+    // Tribal Taiko / scrap-oil-drum hits (55-75 Hz boom + skin slap)
+    const drumHits: readonly [number, number, number][] = [
+      [0.0, 68, 0.52],
+      [0.26, 58, 0.34],
+      [0.72, 72, 0.56],
+      [0.98, 60, 0.38],
+      [1.22, 65, 0.44],
+      [1.68, 74, 0.58],
+      [1.92, 56, 0.38],
+      [2.16, 62, 0.46],
+      [2.38, 70, 0.52],
+      [2.68, 55, 0.65],
+    ];
+    for (const [offset, freq, amp] of drumHits) {
+      this.playSubDrop(now + offset, freq * 1.9, freq * 0.62, 0.36, amp);
+      this.playNoiseBurst(now + offset, 0.09, 240, 1.1, 'bandpass', amp * 0.52);
+    }
+
+    // Metallic junkyard anvil strikes on off-beats and finale
+    const anvilTimes: readonly [number, number][] = [
+      [0.48, 0.2],
+      [1.45, 0.22],
+      [2.05, 0.16],
+      [2.68, 0.3],
+    ];
+    for (const [offset, amp] of anvilTimes) {
+      this.playToneSweep(1180, 1140, now + offset, 0.28, 'triangle', amp * 0.55, 4800);
+      this.playToneSweep(1745, 1710, now + offset, 0.22, 'square', amp * 0.35, 5200);
+      this.playNoiseBurst(now + offset, 0.11, 2900, 4.2, 'bandpass', amp * 0.7);
+    }
+
+    // Menacing brassy War-Rig horn swell (0.45 s .. 2.95 s)
+    const hornNotes: readonly number[] = [73.42, 110.0, 146.83, 155.56]; // D2, A2, D3, Eb3
+    for (const f of hornNotes) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f * 0.99, now + 0.42);
+      osc.frequency.linearRampToValueAtTime(f, now + 1.1);
+      osc.frequency.setValueAtTime(f, now + 2.5);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.96, now + 3.0);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(220, now + 0.42);
+      filter.frequency.exponentialRampToValueAtTime(1150, now + 1.75);
+      filter.frequency.exponentialRampToValueAtTime(320, now + 3.0);
+      filter.Q.setValueAtTime(2.6, now + 0.42);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now + 0.42);
+      g.gain.linearRampToValueAtTime(0.095, now + 1.25);
+      g.gain.setValueAtTime(0.09, now + 2.45);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 3.02);
+
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.sfxGain);
+      osc.onended = () => {
+        osc.disconnect();
+        filter.disconnect();
+        g.disconnect();
+      };
+      osc.start(now + 0.42);
+      osc.stop(now + 3.05);
+    }
+  }
+
+  /** [SOUL #6] Crackling electric welding arc fizz + pneumatic impact wrench BRRRT-CLANK. */
+  public playWeldSparks(): void {
+    const ctx = this.ctx;
+    if (this.disposed || !ctx || ctx.state !== 'running' || !this.sfxGain) return;
+    const nowMs = Date.now();
+    if (nowMs - this.lastWeldMs < WELD_COOLDOWN_MS) return;
+    this.lastWeldMs = nowMs;
+
+    const now = ctx.currentTime;
+    // 60/120 Hz transformer hum under electric arc
+    this.playToneSweep(120, 118, now, 0.46, 'sawtooth', 0.08, 420);
+    // Crackling arc spark bursts
+    for (let i = 0; i < 12; i++) {
+      const t = now + i * 0.036 + Math.random() * 0.022;
+      const freq = 3600 + Math.random() * 3800;
+      const dur = 0.02 + Math.random() * 0.035;
+      this.playNoiseBurst(t, dur, freq, 2.8, 'bandpass', 0.12 + Math.random() * 0.12);
+    }
+    // Pneumatic impact wrench BRRRT (5 rapid hammer pulses) + steel lock CLANK
+    const wrenchStart = now + 0.24;
+    for (let i = 0; i < 5; i++) {
+      const t = wrenchStart + i * 0.038;
+      this.playToneSweep(480 + i * 25, 210, t, 0.03, 'square', 0.14, 2100);
+      this.playNoiseBurst(t, 0.032, 2600, 3.2, 'bandpass', 0.18);
+    }
+    const clankAt = wrenchStart + 0.21;
+    this.playSubDrop(clankAt, 175, 54, 0.16, 0.34);
+    this.playToneSweep(820, 310, clankAt, 0.14, 'triangle', 0.18, 3200);
+    this.playNoiseBurst(clankAt, 0.08, 3100, 3.6, 'bandpass', 0.22);
   }
 
   // ---------------------------------------------------------------------------
@@ -1258,6 +1534,7 @@ export class AudioEngine {
     this.buildTurboRig(ctx, engineGain);
     this.buildSkidRig(ctx, sfxGain);
     this.buildNitroRig(ctx, sfxGain);
+    this.buildHarpoonRig(ctx, sfxGain);
     this.buildWindRig(ctx, ambientGain);
 
     this.applyBusVolumes();
@@ -1440,6 +1717,90 @@ export class AudioEngine {
     this.nitroFilter = filter;
     this.nitroSubOsc = sub;
     this.nitroGain = gain;
+
+    // High-frequency flame crackle layer for savage afterburner bark
+    if (this.whiteNoiseBuffer) {
+      const crackleSrc = ctx.createBufferSource();
+      crackleSrc.buffer = this.whiteNoiseBuffer;
+      crackleSrc.loop = true;
+
+      const crackleFilter = ctx.createBiquadFilter();
+      crackleFilter.type = 'bandpass';
+      crackleFilter.frequency.value = 1850;
+      crackleFilter.Q.value = 1.9;
+
+      const crackleGain = ctx.createGain();
+      crackleGain.gain.value = 0;
+
+      crackleSrc.connect(crackleFilter);
+      crackleFilter.connect(crackleGain);
+      crackleGain.connect(destination);
+      crackleSrc.start();
+
+      this.nitroCrackleSource = crackleSrc;
+      this.nitroCrackleGain = crackleGain;
+    }
+  }
+
+  private buildHarpoonRig(ctx: AudioContext, destination: AudioNode): void {
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.value = 320;
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'triangle';
+    osc2.frequency.value = 480;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 720;
+    filter.Q.value = 5.8;
+
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 7;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 42;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc1.frequency);
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
+    gain.connect(destination);
+
+    let noiseSrc: AudioBufferSourceNode | null = null;
+    let noiseFilter: BiquadFilterNode | null = null;
+    if (this.whiteNoiseBuffer) {
+      noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = this.whiteNoiseBuffer;
+      noiseSrc.loop = true;
+      noiseFilter = ctx.createBiquadFilter();
+      noiseFilter.type = 'bandpass';
+      noiseFilter.frequency.value = 1800;
+      noiseFilter.Q.value = 4.2;
+      const noiseLevel = ctx.createGain();
+      noiseLevel.gain.value = 0.55;
+      noiseSrc.connect(noiseFilter);
+      noiseFilter.connect(noiseLevel);
+      noiseLevel.connect(gain);
+      noiseSrc.start();
+    }
+
+    osc1.start();
+    osc2.start();
+    lfo.start();
+
+    this.harpoonOsc1 = osc1;
+    this.harpoonOsc2 = osc2;
+    this.harpoonLfo = lfo;
+    this.harpoonFilter = filter;
+    this.harpoonNoiseSource = noiseSrc;
+    this.harpoonNoiseFilter = noiseFilter;
+    this.harpoonGain = gain;
   }
 
   private buildWindRig(ctx: AudioContext, destination: AudioNode): void {
@@ -1485,9 +1846,36 @@ export class AudioEngine {
     stormFilter.connect(stormGain);
     stormGain.connect(destination);
 
+    // Deep rushing dust-wall roar layer for last-lap sandstorm
+    const roarSrc = ctx.createBufferSource();
+    roarSrc.buffer = this.pinkNoiseBuffer;
+    roarSrc.loop = true;
+
+    const roarFilter = ctx.createBiquadFilter();
+    roarFilter.type = 'lowpass';
+    roarFilter.frequency.value = 180;
+    roarFilter.Q.value = 1.9;
+
+    const roarLfo = ctx.createOscillator();
+    roarLfo.type = 'sine';
+    roarLfo.frequency.value = 0.17;
+    const roarLfoGain = ctx.createGain();
+    roarLfoGain.gain.value = 65;
+    roarLfo.connect(roarLfoGain);
+    roarLfoGain.connect(roarFilter.frequency);
+
+    const roarGain = ctx.createGain();
+    roarGain.gain.value = 0;
+
+    roarSrc.connect(roarFilter);
+    roarFilter.connect(roarGain);
+    roarGain.connect(destination);
+
     windSrc.start();
     stormSrc.start();
     stormLfo.start();
+    roarSrc.start();
+    roarLfo.start();
 
     this.windSource = windSrc;
     this.windFilter = windFilter;
@@ -1496,6 +1884,10 @@ export class AudioEngine {
     this.stormFilter = stormFilter;
     this.stormLfo = stormLfo;
     this.stormGain = stormGain;
+    this.stormRoarSource = roarSrc;
+    this.stormRoarFilter = roarFilter;
+    this.stormRoarLfo = roarLfo;
+    this.stormRoarGain = roarGain;
   }
 
   // ---------------------------------------------------------------------------
@@ -1517,6 +1909,19 @@ export class AudioEngine {
       const bovAmp = Math.min(0.14, turboSpool * 0.12) * scale;
       this.playNoiseBurst(now + 0.015, 0.11, 2850, 3.2, 'bandpass', bovAmp, this.engineGain);
       this.playNoiseBurst(now + 0.095, 0.09, 2400, 3.4, 'bandpass', bovAmp * 0.65, this.engineGain);
+    }
+  }
+
+  private triggerCoughPop(scale: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.engineGain) return;
+    const now = ctx.currentTime;
+    const popAmp = (0.16 + Math.random() * 0.14) * scale;
+    // Rough fuel-dump misfire bark + dull exhaust cough thump
+    this.playNoiseBurst(now, 0.085, 340 + Math.random() * 220, 1.4, 'bandpass', popAmp, this.engineGain);
+    this.playSubDrop(now, 102 + Math.random() * 28, 34, 0.11, popAmp * 0.85, this.engineGain);
+    if (Math.random() < 0.45) {
+      this.playNoiseBurst(now + 0.055, 0.06, 620, 1.9, 'bandpass', popAmp * 0.55, this.engineGain);
     }
   }
 
@@ -1908,7 +2313,8 @@ export class AudioEngine {
     }
     this.targetDuckFactor = clamp01(minFactor, 1);
     if (this.ctx) {
-      safeSetTarget(this.musicDuckGain?.gain ?? null, this.targetDuckFactor, this.ctx, 0.08, 0, 1);
+      const tc = this.targetDuckFactor < this.currentDuckFactor ? 0.045 : 0.2; // crisp duck down, ~0.6s release
+      safeSetTarget(this.musicDuckGain?.gain ?? null, this.targetDuckFactor, this.ctx, tc, 0, 1);
     }
     this.ensureFadeLoop();
   }
@@ -1938,10 +2344,10 @@ export class AudioEngine {
 
     let activeWork = false;
 
-    // Smoothly ramp dynamic music duck factor
+    // Smoothly ramp dynamic music duck factor (fast duck down, ~0.6s recovery)
     const duckDiff = this.targetDuckFactor - this.currentDuckFactor;
     if (Math.abs(duckDiff) > 0.004) {
-      const rate = duckDiff < 0 ? 11.0 : 3.2; // fast duck down, smooth recovery
+      const rate = duckDiff < 0 ? 15.0 : 4.8;
       this.currentDuckFactor += duckDiff * Math.min(1, dt * rate);
       activeWork = true;
     } else {

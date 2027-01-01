@@ -47,11 +47,14 @@ import {
 } from '../core/SaveManager';
 import type {
   CombatEvent,
+  ConvoyState,
   DifficultyId,
+  DirtyTrickType,
   GameSettings,
   GameStateId,
   GhostData,
   GraphicsPreset,
+  HarpoonState,
   HudRivalMarker,
   HudToast,
   RouteVariant,
@@ -64,20 +67,30 @@ import type {
   VehicleId,
   VehicleRuntimeState,
   Vec3,
+  WarlordDef,
 } from '../core/types';
 import {
+  createConvoyState,
+  createHarpoonState,
+  getHarpoonAnchorPositions,
   resolveVehicleCollisions,
   triggerSideShunt,
   updateDrafting,
+  updateHarpoonSystem,
   updateWreckAndRespawn,
 } from '../physics/CombatPhysics';
 import {
   applyLaunchBoost,
+  createLaunchTracker,
   createTrackDynamicState,
   createVehicleState,
+  evaluateLaunchBoostFromTracker,
+  isVehicleEngineCoughing,
   resetVehicleToTrack,
   stepVehicle,
   tickTrackDynamicState,
+  updateLaunchTracker,
+  type LaunchBoostTracker,
   type TrackDynamicState,
 } from '../physics/VehiclePhysics';
 import { CameraRig } from '../render/CameraRig';
@@ -121,6 +134,7 @@ import {
   ROUTE_TARGET_LAP_TIMES,
   type RaceRewardInput,
 } from './ProgressionData';
+import { getWarlordForRoute } from './Warlords';
 
 interface RacerEntity {
   id: string;
@@ -198,6 +212,7 @@ const ZERO_INPUT: VehicleControlInput = {
   nitro: false,
   shuntLeft: false,
   shuntRight: false,
+  harpoon: false,
   horn: false,
 };
 
@@ -292,7 +307,18 @@ export class GameController {
   private raceClockSec = 0;
   private countdownTimerSec = 0;
   private lastCountdownInt = 4;
-  private launchBoostWindowOk = true;
+  private launchTracker: LaunchBoostTracker = createLaunchTracker();
+  private warlordIntroDef: WarlordDef | null = null;
+  private warlordIntroTimerSec = 0;
+  private readonly warlordIntroDurationSec = 3.2;
+  private activeWarlordDef: WarlordDef | null = null;
+  private convoyState: ConvoyState | null = null;
+  private harpoonState: HarpoonState = createHarpoonState('player');
+  private saltBlindAlpha = 0;
+  private sandstormFrac = 0;
+  private sandstormToastFired = false;
+  private dirtyTrickActive: DirtyTrickType | null = null;
+  private dirtyTrickTimerSec = 0;
   private finishDelayTimerSec = 0;
   private eliminationTimerSec: number | null = null;
   private eliminatedCount = 0;
@@ -322,6 +348,7 @@ export class GameController {
   private readonly _shadowPosThree = new THREE.Vector3();
   private readonly _wheelWorldTmp = new THREE.Vector3();
   private readonly _anchorWorldTmp = new THREE.Vector3();
+  private readonly _projTmp = new THREE.Vector3();
   private readonly _ghostSample = { x: 0, y: 0, z: 0, yawRad: 0 };
   private readonly _wheelVfx: WheelVfxSample = {
     pos: vec3Create(),
@@ -435,11 +462,12 @@ export class GameController {
       onBuyVehicle: (vid) => {
         const res = purchaseVehicle(this.save, vid);
         if (res.ok) {
-          this.audio.playUpgradeClank();
+          this.audio.playWeldSparks();
           this.previewVehicleId = vid;
           persistSave(this.save);
           this.ui.setSaveData(this.save, vid);
           this.showGarageVehicle(vid);
+          this.garageStage?.triggerWeldSparks(1.1);
         } else {
           this.audio.playUiClick();
         }
@@ -447,10 +475,30 @@ export class GameController {
       onBuyUpgrade: (vid, cat: UpgradeCategory) => {
         const res = purchaseUpgrade(this.save, vid, cat);
         if (res.ok) {
-          this.audio.playUpgradeClank();
+          this.audio.playWeldSparks();
           persistSave(this.save);
           this.ui.setSaveData(this.save);
           this.showGarageVehicle(vid, true);
+          this.garageStage?.triggerWeldSparks(1.25);
+        }
+      },
+      onHuntConvoy: () => {
+        void this.audio.unlock();
+        this.audio.playUiConfirm();
+        this.startRace({
+          mode: 'campaign',
+          routeId: 'usa_mojave_bloodway',
+          variant: 'standard',
+          laps: 2,
+          difficulty: this.save.settings.difficulty,
+          aiCount: 3,
+          ghostEnabled: false,
+          isConvoy: true,
+        });
+      },
+      onSkipWarlordIntro: () => {
+        if (this.state === 'WARLORD_INTRO') {
+          this.finishWarlordIntro();
         }
       },
       onSelectPaint: (vid, hex) => {
@@ -682,14 +730,14 @@ export class GameController {
         this.renderEngine.sunLight.visible = true;
         this.renderEngine.hemiLight.visible = true;
         this.renderEngine.setGarageEnvironment();
-        this._sunDirThree.set(0.62, 0.68, 0.38).normalize();
+        this._sunDirThree.set(0.55, 0.48, 0.68).normalize();
         updateSharedAtmosphere(
           { x: this._sunDirThree.x, y: this._sunDirThree.y, z: this._sunDirThree.z },
-          0x8cc2ff,
-          0.68,
-          0x16100d,
-          0.012,
-          0xffd2a0,
+          0x8c3818,
+          0.22,
+          0x090705,
+          0.022,
+          0xff9d4a,
         );
         this.renderEngine.requestShadowUpdate();
         this.cameraRig.setGarageMode(true, next !== 'GARAGE');
@@ -745,7 +793,8 @@ export class GameController {
       colorblindMode: this.save.settings.colorblindMode,
     });
     handle.root.position.set(0, 0.14, 0);
-    handle.setHeadlightsIntensity(1.0);
+    handle.setUpgradeVisuals(this.save.garage.upgrades[vehicleId] ?? ZERO_UPGRADES);
+    handle.setHeadlightsIntensity(1.35);
     this.garageStage.turntable.add(handle.root);
     this.garageStage.setAccentColor(paint);
     this.garageVehicle = handle;
@@ -799,6 +848,17 @@ export class GameController {
     this.pickupVisCache.clear();
     this.combatEvents.length = 0;
     this.toasts.length = 0;
+    this.convoyState = null;
+    this.harpoonState = createHarpoonState('player');
+    this.warlordIntroDef = null;
+    this.activeWarlordDef = null;
+    this.saltBlindAlpha = 0;
+    this.sandstormFrac = 0;
+    this.sandstormToastFired = false;
+    this.dirtyTrickActive = null;
+    this.dirtyTrickTimerSec = 0;
+    this.vfx.updateHarpoonCable(false, this._pos, this._pos, 0);
+    this.audio.setHarpoonTension(0);
     this.vfx.clearAll();
     this.ui.setMinimapTrack(null);
     this.renderEngine.sunLight.visible = true;
@@ -903,9 +963,19 @@ export class GameController {
       playerId,
       this.save.garage.upgrades[playerId] ?? ZERO_UPGRADES,
     );
-    const totalGrid = config.mode === 'time_trial' || config.mode === 'free_roam' ? 1 : Math.max(2, Math.min(8, config.aiCount + 1));
-    const playerGridIdx = totalGrid - 1; // Classic combat-racing pack climb (or 0 in solo)
+    const totalGrid = config.isConvoy
+      ? 4
+      : config.mode === 'time_trial' || config.mode === 'free_roam'
+        ? 1
+        : Math.max(2, Math.min(8, config.aiCount + 1));
+    const playerGridIdx = totalGrid - 1;
     const startOffsetForSlot = (idx: number): { s: number; d: number } => {
+      if (config.isConvoy) {
+        if (idx === 0) return { s: 46, d: 0 };
+        if (idx === 1) return { s: 34, d: -5.4 };
+        if (idx === 2) return { s: 34, d: 5.4 };
+        return { s: 12, d: 0 };
+      }
       const row = Math.floor(idx / 2);
       const col = idx % 2 === 0 ? -1 : 1;
       const s = totalGrid === 1 ? 0 : spline.totalLength - 8 - row * 10;
@@ -915,15 +985,19 @@ export class GameController {
 
     const pSlot = startOffsetForSlot(playerGridIdx);
     const playerPaint = this.save.garage.paintChoices[playerId] ?? DEFAULT_PAINT_CHOICES[playerId];
+    const playerUpgrades = this.save.garage.upgrades[playerId] ?? ZERO_UPGRADES;
     const playerState = createVehicleState('player', playerSpec, spline, pSlot.s, pSlot.d, true, false);
     const playerMesh = createVehicleMesh(playerId, {
       spec: playerSpec,
       paintHex: playerPaint,
       colorblindMode: this.save.settings.colorblindMode,
     });
+    playerMesh.setUpgradeVisuals(playerUpgrades);
     const darkLighting = Boolean(lighting.ambientHeadlights || config.variant === 'storm');
-    playerMesh.setHeadlightsIntensity(darkLighting ? 1.8 : 0.45);
+    playerMesh.setHeadlightsIntensity(darkLighting ? 2.1 : 0.75);
     this.renderEngine.scene.add(playerMesh.root);
+
+    this.activeWarlordDef = getWarlordForRoute(route.id);
 
     this.playerRacer = {
       id: 'player',
@@ -947,37 +1021,54 @@ export class GameController {
     };
     this.racers = [this.playerRacer];
 
-    // Spawn AI rivals
+    // Spawn AI rivals (or Convoy Boss + 2 Guard escorts!)
+    const escortIds: string[] = [];
     if (totalGrid > 1) {
       let rivalCounter = 0;
       for (let slotIdx = 0; slotIdx < totalGrid; slotIdx++) {
         if (slotIdx === playerGridIdx) continue;
-        const isBoss = Boolean((eventDef?.isWarlord || eventDef?.isMiniBoss) && slotIdx === 0);
-        const specId: VehicleId =
-          isBoss && eventDef?.bossVehicleId
+        const isConvoyBoss = Boolean(config.isConvoy && slotIdx === 0);
+        const isBoss =
+          isConvoyBoss ||
+          Boolean((eventDef?.isWarlord || eventDef?.isMiniBoss) && slotIdx === 0);
+        const specId: VehicleId = isConvoyBoss
+          ? 'wasteland_behemoth'
+          : isBoss && eventDef?.bossVehicleId
             ? eventDef.bossVehicleId
-            : ALL_VEHICLE_IDS[(rivalCounter + route.tier) % ALL_VEHICLE_IDS.length]!;
-        const spec = getUpgradedVehicleSpec(specId, makeTierUpgrades(route.tier, isBoss));
+            : config.isConvoy
+              ? (slotIdx === 1 ? 'twin_axle_muscle' : 'dune_ripper')
+              : ALL_VEHICLE_IDS[(rivalCounter + route.tier) % ALL_VEHICLE_IDS.length]!;
+        const aiUpgrades = makeTierUpgrades(route.tier, isBoss);
+        const spec = getUpgradedVehicleSpec(specId, aiUpgrades);
         const slot = startOffsetForSlot(slotIdx);
         const rId = `ai_${rivalCounter + 1}`;
+        if (config.isConvoy && !isConvoyBoss) escortIds.push(rId);
         const rState = createVehicleState(rId, spec, spline, slot.s, slot.d, false, isBoss);
-        const rPaint = isBoss ? '#9b1c1c' : DEFAULT_PAINT_CHOICES[specId];
+        const rPaint = isBoss ? '#5c1810' : DEFAULT_PAINT_CHOICES[specId];
         const rMesh = createVehicleMesh(specId, {
           spec,
           paintHex: rPaint,
           colorblindMode: this.save.settings.colorblindMode,
         });
-        rMesh.setHeadlightsIntensity(darkLighting ? 1.5 : 0.35);
+        rMesh.setUpgradeVisuals(aiUpgrades);
+        if (isConvoyBoss) rMesh.setConvoyMode(true);
+        rMesh.setHeadlightsIntensity(darkLighting ? 1.8 : 0.65);
         this.renderEngine.scene.add(rMesh.root);
 
         this.racers.push({
           id: rId,
-          name: isBoss && eventDef?.bossName ? eventDef.bossName.toUpperCase() : RIVAL_NAMES[rivalCounter % RIVAL_NAMES.length]!,
+          name: isConvoyBoss
+            ? `${this.activeWarlordDef.name} CONVOY`
+            : isBoss && eventDef?.bossName
+              ? eventDef.bossName.toUpperCase()
+              : isBoss
+                ? this.activeWarlordDef.name
+                : RIVAL_NAMES[rivalCounter % RIVAL_NAMES.length]!,
           specId,
           spec,
           state: rState,
           mesh: rMesh,
-          ai: createAIDriverState(1337 + slotIdx * 97 + route.tier * 31, undefined, isBoss),
+          ai: createAIDriverState(1337 + slotIdx * 97 + route.tier * 31, slotIdx === 1 ? -0.25 : 0.25, isBoss),
           isBoss,
           eliminated: false,
           prevWheelWorld: [vec3Create(), vec3Create(), vec3Create(), vec3Create()],
@@ -991,6 +1082,13 @@ export class GameController {
           lastSectorIdx: 0,
         });
         rivalCounter++;
+      }
+    }
+
+    if (config.isConvoy) {
+      const bossRacer = this.racers.find((r) => r.isBoss);
+      if (bossRacer) {
+        this.convoyState = createConvoyState(bossRacer.id, escortIds);
       }
     }
 
@@ -1048,7 +1146,7 @@ export class GameController {
     this.raceClockSec = 0;
     this.countdownTimerSec = config.mode === 'free_roam' ? 0 : 2.6;
     this.lastCountdownInt = 4;
-    this.launchBoostWindowOk = true;
+    this.launchTracker = createLaunchTracker();
     this.finishDelayTimerSec = 0;
     this.eliminationTimerSec =
       eventDef?.format === 'elimination' ? (eventDef.eliminationGraceSec ?? 45) : null;
@@ -1057,6 +1155,12 @@ export class GameController {
     this.hitLaunchBoost = false;
     this.hitTier3Drift3s = false;
     this.hitAirTime2s = false;
+    this.saltBlindAlpha = 0;
+    this.sandstormFrac = 0;
+    this.sandstormToastFired = false;
+    this.dirtyTrickActive = null;
+    this.dirtyTrickTimerSec = 0;
+    this.harpoonState = createHarpoonState('player');
     this.accumulator = 0;
     this.cameraRig.setGarageMode(false);
     this.cameraRig.setMode(this.save.settings.cameraMode);
@@ -1066,11 +1170,27 @@ export class GameController {
 
     if (config.mode === 'free_roam') {
       this.setState('RACING');
-      this.pushToast('FREE ROAM — PRESS P / ESC FOR MENU', 'neutral', 3.5);
+      this.pushToast('FREE ROAM', 'neutral', 2.5);
+    } else if (config.isConvoy || eventDef?.isWarlord) {
+      this.warlordIntroDef = this.activeWarlordDef;
+      this.warlordIntroTimerSec = this.warlordIntroDurationSec;
+      this.ui.setWarlordIntro(this.warlordIntroDef);
+      this.audio.playWarDrums();
+      this.setState('WARLORD_INTRO');
     } else {
       this.setState('COUNTDOWN');
       this.audio.setMusicDucking('countdown', 0.45);
     }
+  }
+
+  private finishWarlordIntro(): void {
+    this.warlordIntroTimerSec = 0;
+    this.warlordIntroDef = null;
+    this.ui.setWarlordIntro(null);
+    this.cameraRig.resetSnap();
+    this.input.clearBuffers();
+    this.setState('COUNTDOWN');
+    this.audio.setMusicDucking('countdown', 0.45);
   }
 
   private enterPause(): void {
@@ -1187,6 +1307,24 @@ export class GameController {
       return;
     }
 
+    // Warlord entrance cinematic slam (skippable via Space / Enter / A)
+    if (this.state === 'WARLORD_INTRO') {
+      this.warlordIntroTimerSec -= rawDt;
+      const boss = this.racers.find((r) => r.isBoss);
+      if (boss) {
+        quatGetForward(this._fwd, boss.state.quat);
+        const prog = clamp01(1 - this.warlordIntroTimerSec / this.warlordIntroDurationSec);
+        this.cameraRig.setWarlordIntroFocus(boss.state.pos, this._fwd, prog, rawDt);
+      }
+      this._camPosThree.copy(this.renderEngine.camera.position);
+      this.world.update(rawDt, this._camPosThree);
+      if (this.input.consumeAction('skipIntro') || this.warlordIntroTimerSec <= 0) {
+        this.finishWarlordIntro();
+      }
+      this.renderCurrentFrame(rawDt * 1000);
+      return;
+    }
+
     // Hitstop & takedown slow-motion cue
     const cue = this.cameraRig.consumeTimeCue(rawDt);
     const simScale = this.state === 'FINISH_SEQUENCE' ? 0.55 : cue.timeScale;
@@ -1197,6 +1335,23 @@ export class GameController {
       } else if (this.state === 'RACING' || this.state === 'WRECKED_RESPAWN') {
         this.raceClockSec += rawDt * simScale;
         this.stepElimination(rawDt * simScale);
+        this.saltBlindAlpha = Math.max(0, this.saltBlindAlpha - rawDt * 0.42);
+        if (this.dirtyTrickTimerSec > 0) {
+          this.dirtyTrickTimerSec -= rawDt;
+          if (this.dirtyTrickTimerSec <= 0) this.dirtyTrickActive = null;
+        }
+        const totalLapsNow = this.activeRaceConfig?.eventId
+          ? (getCampaignEventById(this.activeRaceConfig.eventId)?.laps ?? 3)
+          : (this.activeRaceConfig?.laps ?? 3);
+        if (totalLapsNow >= 2 && this.playerRacer.state.lap >= totalLapsNow) {
+          this.sandstormFrac = Math.min(1, this.sandstormFrac + rawDt / 12.0);
+          if (!this.sandstormToastFired) {
+            this.sandstormToastFired = true;
+            this.pushToast('LAST LAP · SANDSTORM', 'ember', 3.0);
+          }
+          this.world.setSandstormProgress(this.sandstormFrac);
+          this.audio.setStormIntensity(Math.max(this.stormIntensity, this.sandstormFrac));
+        }
       } else if (this.state === 'FINISH_SEQUENCE') {
         this.finishDelayTimerSec -= rawDt;
         if (this.finishDelayTimerSec <= 0) {
@@ -1211,12 +1366,14 @@ export class GameController {
       let steps = 0;
       const shuntL = this.input.consumeAction('shuntLeft');
       const shuntR = this.input.consumeAction('shuntRight');
+      const fireHarpoon = this.input.consumeAction('harpoon');
       while (this.accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
         this.fixedStep(
           FIXED_DT,
           inputSnap,
           steps === 0 ? shuntL : false,
           steps === 0 ? shuntR : false,
+          steps === 0 ? fireHarpoon : false,
         );
         this.accumulator -= FIXED_DT;
         steps++;
@@ -1347,10 +1504,8 @@ export class GameController {
         this.audio.playStinger('countdown_go');
       }
     }
-    if (this.countdownTimerSec <= 1.0 && this.countdownTimerSec > 0) {
-      if (input.throttle > 0.96 || input.throttle < 0.2) {
-        this.launchBoostWindowOk = false;
-      }
+    if (this.countdownTimerSec > 0) {
+      updateLaunchTracker(this.launchTracker, input.throttle, this.countdownTimerSec);
     }
     if (this.countdownTimerSec <= 0) {
       this.countdownTimerSec = 0;
@@ -1358,9 +1513,7 @@ export class GameController {
       this.audio.setMusicDucking('countdown', null);
       if (
         this.playerRacer &&
-        this.launchBoostWindowOk &&
-        input.throttle >= 0.65 &&
-        input.throttle <= 0.95
+        evaluateLaunchBoostFromTracker(this.launchTracker, input.throttle, 0.75)
       ) {
         applyLaunchBoost(this.playerRacer.state, this.playerRacer.spec, this.combatEvents);
         this.hitLaunchBoost = true;
@@ -1405,6 +1558,7 @@ export class GameController {
     playerInput: VehicleControlInput,
     shuntLeft: boolean,
     shuntRight: boolean,
+    fireHarpoon: boolean,
   ): void {
     if (!this.world || !this.dynamicState || !this.activeRaceConfig || !this.playerRacer) return;
     const spline = this.world.spline;
@@ -1415,6 +1569,9 @@ export class GameController {
     const frozen = this.state === 'COUNTDOWN';
     const damageEnabled = this.activeRaceConfig.mode !== 'free_roam' && this.activeRaceConfig.mode !== 'time_trial';
     const diff = this.getDifficulty();
+    const convoyBoss = this.convoyState
+      ? (this.racers.find((x) => x.id === this.convoyState!.bossVehicleId)?.state ?? null)
+      : null;
 
     tickTrackDynamicState(this.dynamicState, dt);
 
@@ -1440,6 +1597,8 @@ export class GameController {
       if (r.state.isPlayer) {
         ctrl = this.state === 'FINISH_SEQUENCE' ? ZERO_INPUT : playerInput;
       } else if (r.ai && !frozen && r.state.wreckTimer <= 0) {
+        const isCBoss = Boolean(this.convoyState && r.id === this.convoyState.bossVehicleId);
+        const isCEscort = Boolean(this.convoyState && this.convoyState.escortIds.includes(r.id));
         ctrl = computeAIControl(
           r.state,
           r.spec,
@@ -1450,9 +1609,14 @@ export class GameController {
           dt,
           r.ai,
           {
-            eventFormat: eventDef?.format ?? 'circuit',
+            eventFormat: this.activeRaceConfig.isConvoy ? 'convoy' : (eventDef?.format ?? 'circuit'),
             isFinalLap: r.state.lap >= totalLaps,
             totalLaps,
+            isConvoyBoss: isCBoss,
+            isConvoyEscort: isCEscort,
+            convoyBossState: convoyBoss,
+            warlordTrickType: r.isBoss ? this.activeWarlordDef?.trickType : undefined,
+            events: this.combatEvents,
           },
         );
         if (ctrl.shuntLeft) triggerSideShunt(r.state, r.spec, -1, this.combatEvents);
@@ -1538,6 +1702,21 @@ export class GameController {
         activeStates,
         (s) => this.racers.find((r) => r.state === s)!.spec,
         dt,
+      );
+      const harpoonInput: VehicleControlInput = {
+        ...playerInput,
+        harpoon: fireHarpoon,
+      };
+      updateHarpoonSystem(
+        this.harpoonState,
+        this.playerRacer.state,
+        this.playerRacer.spec,
+        harpoonInput,
+        activeStates,
+        (s) => this.racers.find((r) => r.state === s)!.spec,
+        dt,
+        this.combatEvents,
+        this.convoyState,
       );
     }
   }
@@ -1734,6 +1913,62 @@ export class GameController {
           }
           break;
         }
+        case 'harpoon_fire': {
+          this.audio.playHarpoonFire();
+          this.cameraRig.addTrauma(0.16);
+          break;
+        }
+        case 'harpoon_rip': {
+          this.audio.playHarpoonRip();
+          this.vfx.emitExplosion(ev.pos, 0.9);
+          this.vfx.emitSparks(ev.pos, { x: 0, y: 1, z: 0 }, 1.0, 6);
+          this.cameraRig.addTrauma(0.55);
+          this.input.triggerRumble(0.95, 0.7, 260);
+          this.pushToast('RIP!', 'ember', 1.8);
+          break;
+        }
+        case 'convoy_part_rip': {
+          if (this.convoyState && ev.partId) {
+            const boss = this.racers.find((r) => r.id === this.convoyState!.bossVehicleId);
+            boss?.mesh.setConvoyPartDetached(ev.partId, true);
+            this.pushToast(`${ev.partId.replace(/_/g, ' ').toUpperCase()} TORN OFF!`, 'ember', 2.4);
+            if (this.convoyState.parts.every((p) => p.detached) && this.state === 'RACING') {
+              this.enterFinishSequence(true);
+            }
+          }
+          break;
+        }
+        case 'debris_spawn': {
+          if (ev.debris && this.world) {
+            this.world.spawnDebris(ev.debris);
+          }
+          break;
+        }
+        case 'dirty_trick': {
+          if (ev.trickType) {
+            this.dirtyTrickActive = ev.trickType;
+            this.dirtyTrickTimerSec = 2.6;
+            if (ev.trickType === 'salt_blind') {
+              this.saltBlindAlpha = 1.0;
+              this.pushToast('SALT BLIND!', 'danger', 2.0);
+            } else if (ev.trickType === 'oil_slick') {
+              this.pushToast('OIL DROP!', 'danger', 1.8);
+            } else if (ev.trickType === 'flare_mines') {
+              this.vfx.emitExplosion(ev.pos, 0.85);
+              this.pushToast('FLARES!', 'danger', 1.8);
+            } else if (ev.trickType === 'smoke_ram') {
+              this.vfx.emitDamageSmoke(ev.pos, 0.15);
+              this.pushToast('RAM INCOMING!', 'danger', 1.8);
+            }
+          }
+          break;
+        }
+        case 'engine_cough': {
+          if (isPlayerActor) {
+            this.cameraRig.addTrauma(0.12);
+          }
+          break;
+        }
         default:
           break;
       }
@@ -1845,9 +2080,9 @@ export class GameController {
         }
         r.prevGear = st.gear;
 
-        // Progressive engine damage smoke/fire
-        if (hpRatio < 0.5) {
-          this._anchorWorldTmp.copy(r.mesh.engineAnchor).applyQuaternion(r.mesh.root.quaternion).add(r.mesh.root.position);
+        // Progressive engine damage smoke/fire (< 65% ARMOR!)
+        if (hpRatio < 0.65) {
+          r.mesh.getHoodSmokeAnchor(this._anchorWorldTmp);
           this.vfx.emitDamageSmoke(
             { x: this._anchorWorldTmp.x, y: this._anchorWorldTmp.y, z: this._anchorWorldTmp.z },
             hpRatio,
@@ -1858,6 +2093,23 @@ export class GameController {
           this.renderEngine.updatePlayerHeadlights(this._pos, this._fwd, this._right);
         }
       }
+    }
+
+    // Update taut Harpoon chain tether cable in 3D space
+    if (this.playerRacer && this.harpoonState.active) {
+      const anchors = getHarpoonAnchorPositions(
+        this.harpoonState,
+        this.playerRacer.state,
+        this.racers.map((r) => r.state),
+        this.convoyState,
+      );
+      if (anchors) {
+        this.vfx.updateHarpoonCable(true, anchors.start, anchors.end, this.harpoonState.tension);
+      } else {
+        this.vfx.updateHarpoonCable(false, this._pos, this._pos, 0);
+      }
+    } else {
+      this.vfx.updateHarpoonCable(false, this._pos, this._pos, 0);
     }
   }
 
@@ -1954,7 +2206,9 @@ export class GameController {
       st.surfaceUnderWheel[2] ?? 'cracked_asphalt',
       !grounded,
       this.state === 'PAUSED' ? 0.1 : 1.0,
+      isVehicleEngineCoughing(st),
     );
+    this.audio.setHarpoonTension(this.harpoonState.active ? this.harpoonState.tension : 0);
     if (input.horn) {
       this.audio.playHorn();
     }
@@ -2006,6 +2260,25 @@ export class GameController {
               ? 1
               : 0;
 
+    // Screen-space projection for Harpoon lock reticle
+    const harpoonHud: HarpoonState = { ...this.harpoonState };
+    if (!harpoonHud.active && harpoonHud.lockedTargetId) {
+      const targetRacer = this.racers.find((r) => r.id === harpoonHud.lockedTargetId);
+      if (targetRacer) {
+        if (this.convoyState && harpoonHud.lockedPartId) {
+          targetRacer.mesh.getConvoyPartWorldAnchor(harpoonHud.lockedPartId, this._projTmp);
+        } else {
+          this._projTmp.copy(targetRacer.mesh.root.position);
+          this._projTmp.y += 1.2;
+        }
+        this._projTmp.project(this.renderEngine.camera);
+        if (this._projTmp.z < 1) {
+          harpoonHud.lockedScreenX = (this._projTmp.x * 0.5 + 0.5) * window.innerWidth;
+          harpoonHud.lockedScreenY = (-this._projTmp.y * 0.5 + 0.5) * window.innerHeight;
+        }
+      }
+    }
+
     this.ui.renderHud({
       speedMs,
       rpm: st.rpm,
@@ -2034,14 +2307,16 @@ export class GameController {
       eliminatedCount: this.eliminatedCount,
       damageFlash: fx.damageFlashAlpha,
       damageAngleRad: fx.damageFlashAngleRad,
-      dustBlindFrac: fx.dustBlindFactor,
+      dustBlindFrac: Math.max(fx.dustBlindFactor, this.sandstormFrac * 0.55),
       shuntCooldownFrac: clamp01(st.shuntCooldown / Math.max(0.2, this.playerRacer.spec.shuntCooldownSec)),
       cameraMode: this.cameraRig.getMode(),
       routeName: this.world.route.name,
       region: this.world.route.region,
-      activeEventLabel: eventDef
-        ? `${eventDef.id} · ${eventDef.variantLabel}`
-        : `${this.activeRaceConfig.mode.toUpperCase()} · ${this.activeRaceConfig.variant.toUpperCase()}`,
+      activeEventLabel: this.activeRaceConfig.isConvoy
+        ? 'HUNT CONVOY'
+        : eventDef
+          ? `${eventDef.id} · ${eventDef.variantLabel}`
+          : `${this.activeRaceConfig.mode.toUpperCase()} · ${this.activeRaceConfig.variant.toUpperCase()}`,
       markers,
       toasts: this.toasts,
       draftFrac: st.draftAmount,
@@ -2051,6 +2326,13 @@ export class GameController {
       shieldActive: st.respawnShieldTimer > 0,
       speedLinesIntensity: fx.speedLinesIntensity,
       nowPlaying: this.audio.getNowPlaying(),
+      dirtyTrickActive: this.dirtyTrickActive,
+      saltBlindAlpha: this.saltBlindAlpha,
+      sandstormFrac: this.sandstormFrac,
+      engineCoughing: isVehicleEngineCoughing(st),
+      harpoon: harpoonHud,
+      convoy: this.convoyState ?? undefined,
+      warlordIntro: this.warlordIntroDef,
     });
   }
 
